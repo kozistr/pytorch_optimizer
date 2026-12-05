@@ -170,6 +170,17 @@ def test_linear_warmup_scheduler(scheduler, expected_lrs, decimals, scheduler_op
     assert_lr_sequence(lr_scheduler, expected_lrs, decimals=decimals)
 
 
+@pytest.mark.parametrize('scheduler', [LinearScheduler, CosineScheduler])
+def test_linear_warmup_scheduler_holds_min_lr_after_t_max(scheduler, scheduler_optimizer):
+    lr_scheduler = scheduler(
+        scheduler_optimizer, t_max=10, max_lr=1e-2, min_lr=1e-4, init_lr=1e-3, warmup_steps=5
+    )
+
+    lrs = [lr_scheduler.step() for _ in range(20)]
+
+    np.testing.assert_almost_equal(lrs[10:], [1e-4] * 10)
+
+
 @pytest.mark.parametrize('proportion_learning_rate', PROPORTION_LEARNING_RATES)
 def test_proportion_scheduler(proportion_learning_rate: tuple[float, float, float], scheduler_optimizer):
     lr_scheduler = CosineScheduler(
