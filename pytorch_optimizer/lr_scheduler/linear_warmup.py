@@ -19,9 +19,9 @@ class LinearScheduler(BaseLinearWarmupScheduler):
     """
 
     def _step(self) -> float:
-        return self.max_lr + (self.min_lr - self.max_lr) * (self.step_t - self.warmup_steps) / (
-            self.total_steps - self.warmup_steps
-        )
+        # hold min_lr after t_max instead of decaying past it (below zero)
+        progress: float = min((self.step_t - self.warmup_steps) / (self.total_steps - self.warmup_steps), 1.0)
+        return self.max_lr + (self.min_lr - self.max_lr) * progress
 
 
 class CosineScheduler(BaseLinearWarmupScheduler):
@@ -38,7 +38,8 @@ class CosineScheduler(BaseLinearWarmupScheduler):
     """
 
     def _step(self) -> float:
-        phase: float = (self.step_t - self.warmup_steps) / (self.total_steps - self.warmup_steps) * math.pi
+        # hold min_lr after t_max instead of rising again with the next half-period
+        phase: float = min((self.step_t - self.warmup_steps) / (self.total_steps - self.warmup_steps), 1.0) * math.pi
         return self.min_lr + (self.max_lr - self.min_lr) * (np.cos(phase) + 1.0) / 2.0
 
 
