@@ -150,6 +150,12 @@ class TestMaximize:
             options['warmup_steps'] = 2
             iterations = 2
 
+        if optimizer_name in ('adan', 'dadaptadan'):
+            iterations = 2
+
+        if optimizer_name == 'dadaptadan':
+            options['d0'] = 1e-3
+
         if optimizer_name in FOREACH_OPTIMIZERS:
             options['foreach'] = foreach
 

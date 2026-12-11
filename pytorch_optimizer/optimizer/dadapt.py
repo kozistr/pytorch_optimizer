@@ -1025,6 +1025,7 @@ class DAdaptAdan(BaseOptimizer):
                 state['exp_avg_sq'] = torch.zeros_like(p)
                 state['exp_avg_diff'] = torch.zeros_like(p)
                 state['previous_grad'] = -grad.clone()
+                self.maximize_gradient(state['previous_grad'], maximize=self.maximize)
 
     def _can_use_foreach(self, group: ParamGroup) -> bool:
         return self.can_use_foreach(group, group.get('foreach')) and (
