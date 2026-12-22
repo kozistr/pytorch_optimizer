@@ -65,6 +65,16 @@ class QHAdam(BaseOptimizer):
     def __str__(self) -> str:
         return 'QHAdam'
 
+    def load_state_dict(self, state_dict: dict) -> None:
+        super().load_state_dict(state_dict)
+
+        for group, saved_group in zip(self.param_groups, state_dict['param_groups']):
+            for p, key in zip(group['params'], saved_group['params']):
+                saved_state = state_dict['state'].get(key, {})
+                for name in ('beta1_weight', 'beta2_weight'):
+                    if name in saved_state:
+                        self.state[p][name] = saved_state[name].to(p.device, torch.float32)
+
     def init_group(self, group: ParamGroup, **kwargs) -> None:
         if 'step' not in group:
             group['step'] = 0
