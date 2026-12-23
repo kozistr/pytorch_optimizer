@@ -88,9 +88,7 @@ class SSAM(BaseOptimizer):
         params: list[torch.Tensor],
         fisher_closure: Callable[[], Iterable[torch.Tensor]],
     ) -> torch.Tensor:
-        scores = [
-            torch.zeros_like(p, dtype=torch.float64 if p.dtype == torch.float64 else torch.float32) for p in params
-        ]
+        scores = [torch.zeros_like(p, dtype=torch.float32) for p in params]
 
         num_samples = 0
         for loss in fisher_closure():

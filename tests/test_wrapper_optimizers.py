@@ -401,6 +401,61 @@ class TestSAM:
         torch.testing.assert_close(parameter, expected)
         torch.testing.assert_close(always_active, torch.tensor([1.8]))
 
+    def test_ssam_fisher_mask(self, device):
+        p, q = [make_parameter((2,), device=device, grad=None) for _ in range(2)]
+
+        def fisher_closure():
+            first, second = (p * p.new_tensor([5.0, 3.0])).unbind()
+            yield first + second + 2.0 * q.sum()
+            yield -first + second
+            yield p.new_zeros(())
+
+        optimizer = build_optimizer(
+            'ssam', [{'params': [p]}, {'params': [q]}], lr=0.1, rho=1.3, fisher_closure=lambda: ()
+        )
+        with pytest.raises(ValueError, match='per-sample loss'):
+            optimizer.step(lambda: 0.0)
+
+        optimizer.fisher_closure = fisher_closure
+        p.grad, q.grad = p.new_tensor([3.0, 4.0]), q.new_tensor([0.0, 12.0])
+        optimizer.first_step(zero_grad=True)
+        torch.testing.assert_close(p, p.new_tensor([0.3, 0.4]))
+        torch.testing.assert_close(q, torch.zeros_like(q))
+
+        p.grad, q.grad = torch.full_like(p, 2.0), torch.full_like(q, 3.0)
+        optimizer.second_step(zero_grad=True)
+        torch.testing.assert_close(p, torch.full_like(p, -0.2))
+        torch.testing.assert_close(q, torch.full_like(q, -0.3))
+
+    def test_ssam_dynamic_mask(self, device):
+        p, q = make_parameter((6,), device=device, grad=1.0), make_parameter((2,), device=device, grad=1.0)
+        optimizer = build_optimizer('ssam', [p, q], update_freq=1, drop_rate=1.0, total_steps=2)
+        optimizer.first_step(zero_grad=True)
+        initial = torch.cat([p.ne(0), q.ne(0)])
+        assert initial.sum() == 4
+        optimizer.second_step(zero_grad=True)
+
+        scores = torch.arange(1.0, 9.0, device=device)
+        p.grad, q.grad = scores.split([6, 2])
+
+        def closure():
+            updated = torch.cat([p.ne(0), q.ne(0)])
+            drop = scores.masked_fill(~initial, torch.inf).topk(2, largest=False).indices
+            assert not updated[drop].any()
+            assert updated.sum() == 4
+            assert (updated & ~initial).sum() == 2
+            raise RuntimeError('closure failed')
+
+        with pytest.raises(RuntimeError, match='closure failed'):
+            optimizer.step(closure)
+        torch.testing.assert_close([p, q], [torch.zeros_like(p), torch.zeros_like(q)])
+
+        q.requires_grad_(False)
+        p.grad = torch.ones_like(p)
+        optimizer.first_step(zero_grad=True)
+        assert p.ne(0).sum() == 3
+        optimizer.second_step(zero_grad=True)
+
     @pytest.mark.parametrize('optimizer', [SAM, WSAM, LookSAM, BSAM, FriendlySAM])
     def test_sam_family_methods(self, optimizer):
         base_optimizer = load_optimizer('lion')

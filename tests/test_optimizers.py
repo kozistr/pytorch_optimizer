@@ -250,6 +250,10 @@ class TestOptimizerInterface:
         if optimizer_name == 'schedulefree':
             optimizer.train()
 
+        if optimizer_name in SAM_STYLE_OPTIMIZERS:
+            with pytest.raises(NoClosureError):
+                optimizer.step()
+
         if optimizer_name in ('ranger21', 'adai', 'adams'):
             with pytest.raises(ZeroParameterSizeError):
                 optimizer.step(closure=dummy_closure)
