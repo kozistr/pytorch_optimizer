@@ -11,6 +11,7 @@ from tests.optimizer_cases import (
     COMPLEX_OPTIMIZERS,
     FOREACH_OPTIMIZERS,
     MODEL_OPTIMIZERS,
+    SAM_STYLE_OPTIMIZERS,
     SKIP_BF16_OPTIMIZERS,
     VALID_OPTIMIZER_NAMES,
 )
@@ -51,6 +52,7 @@ CHECKPOINT_OPTIONS = {
     },
     'lbfgs': {'max_iter': 3},
     'bsam': {'num_data': 100},
+    'ssam': {'base_optimizer': torch.optim.AdamW, 'update_freq': 1},
 }
 
 
@@ -79,6 +81,10 @@ class TestOptimizerTraining:
             return make_closure(loss) if optimizer_name == 'alig' or optimizer_name.startswith('emo') else None
 
         trainer = Trainer(model, loss_fn, optimizer, x_data, y_data)
+        if optimizer_name in SAM_STYLE_OPTIMIZERS:
+            trainer.run_with_closure(iterations=iterations, threshold=1.5, use_amp=dtype == torch.bfloat16)
+            return
+
         trainer.run(
             iterations=iterations,
             create_graph=should_use_create_graph(optimizer_name),
@@ -172,7 +178,7 @@ class TestOptimizerInterface:
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(42)
 
-                if optimizer_name == 'bsam':
+                if optimizer_name in SAM_STYLE_OPTIMIZERS:
                     closure()
 
                 if optimizer_name in ('lomo', 'adalomo'):

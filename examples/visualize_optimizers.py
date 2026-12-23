@@ -364,6 +364,13 @@ def execute_steps(
         **optimizer_config,
     )
 
+    def sam_closure():
+        optimizer.zero_grad()
+        loss = model()
+        loss.backward()
+        nn.utils.clip_grad_norm_(parameters, 1.0)
+        return loss.item()
+
     steps = torch.zeros((2, num_iters + 1), dtype=torch.float32)
     steps[:, 0] = model.x.detach()
 
@@ -378,7 +385,9 @@ def execute_steps(
 
         nn.utils.clip_grad_norm_(parameters, 1.0)
 
-        closure = create_closure(loss) if optimizer_name in OPTIMIZERS_CLOSURE_NEEDED else None
+        closure = sam_closure if optimizer_name == 'ssam' else (
+            create_closure(loss) if optimizer_name in OPTIMIZERS_CLOSURE_NEEDED else None
+        )
         optimizer.step(closure)
 
         steps[:, i] = model.x.detach()
