@@ -121,6 +121,7 @@ from pytorch_optimizer.optimizer.sophia import SophiaH
 from pytorch_optimizer.optimizer.spam import SPAM, StableSPAM
 from pytorch_optimizer.optimizer.splus import SPlus
 from pytorch_optimizer.optimizer.srmm import SRMM
+from pytorch_optimizer.optimizer.ssam import SSAM
 from pytorch_optimizer.optimizer.sso import SpectralSphere
 from pytorch_optimizer.optimizer.swats import SWATS
 from pytorch_optimizer.optimizer.tam import TAM, AdaTAM
@@ -160,6 +161,7 @@ __all__ = [
     'SOAP',
     'SPAM',
     'SRMM',
+    'SSAM',
     'SWATS',
     'TAM',
     'TRAC',
@@ -401,6 +403,7 @@ OPTIMIZER_LIST: list[OptimizerType] = [
     SPAM,
     SPlus,
     SRMM,
+    SSAM,
     SWATS,
     SaRA,
     ScalableShampoo,

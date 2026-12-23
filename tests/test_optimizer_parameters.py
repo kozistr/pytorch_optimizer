@@ -25,6 +25,12 @@ from tests.fixtures import make_parameter
         ('prodigy', 'beta3', -0.1),
         ('apollodqn', 'rebound', 'dummy'),
         ('apollodqn', 'weight_decay_type', 'dummy'),
+        ('ssam', 'rho', -0.1),
+        ('ssam', 'sparsity', 1.1),
+        ('ssam', 'update_freq', 0),
+        ('ssam', 'drop_rate', -0.1),
+        ('ssam', 'total_steps', 0),
+        ('ssam', 'perturb_eps', -1e-6),
     ],
 )
 def test_invalid_optimizer_options(optimizer_name, option, value):
