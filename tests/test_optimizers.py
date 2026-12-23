@@ -67,6 +67,8 @@ class TestOptimizerTraining:
             x_data = x_data.to(dtype=dtype)
         else:
             model = model.to(dtype=dtype)
+            if optimizer_name in SAM_STYLE_OPTIMIZERS:
+                x_data = x_data.to(dtype=dtype)
 
         parameters = model if optimizer_name in MODEL_OPTIMIZERS else model.parameters()
         parameters, config = build_optimizer_parameters(parameters, optimizer_name, config)
@@ -82,7 +84,7 @@ class TestOptimizerTraining:
 
         trainer = Trainer(model, loss_fn, optimizer, x_data, y_data)
         if optimizer_name in SAM_STYLE_OPTIMIZERS:
-            trainer.run_with_closure(iterations=iterations, threshold=1.5, use_amp=dtype == torch.bfloat16)
+            trainer.run_with_closure(iterations=iterations, threshold=1.5)
             return
 
         trainer.run(

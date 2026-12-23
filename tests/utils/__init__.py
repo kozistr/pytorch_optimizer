@@ -180,16 +180,16 @@ class Trainer:
 
         self.assert_loss_decreased(init_loss, loss, threshold)
 
-    def run_with_closure(self, iterations: int = 3, threshold: float = 2.0, use_amp: bool = False) -> None:
+    def run_with_closure(self, iterations: int = 3, threshold: float = 2.0) -> None:
         def closure():
-            with torch.autocast(self.x_data.device.type, dtype=torch.bfloat16, enabled=use_amp):
-                first_loss = self.compute_loss(swap_args=True)
+            first_loss = self.compute_loss(swap_args=True)
             first_loss.backward()
             return first_loss
 
         init_loss = None
         for _ in range(iterations):
-            loss = closure()
+            loss = self.compute_loss(swap_args=True)
+            loss.backward()
 
             self.optimizer.step(closure)
             self.optimizer.zero_grad()

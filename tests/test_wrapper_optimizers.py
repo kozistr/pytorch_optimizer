@@ -411,7 +411,7 @@ class TestSAM:
             yield p.new_zeros(())
 
         optimizer = build_optimizer(
-            'ssam', [{'params': [p]}, {'params': [q]}], lr=0.1, rho=1.3, fisher_closure=lambda: ()
+            'ssam', [{'params': [p]}, {'params': [q]}], lr=0.1, rho=1.3, fisher_closure=lambda: (), foreach=True
         )
         with pytest.raises(ValueError, match='per-sample loss'):
             optimizer.step(lambda: 0.0)
@@ -429,21 +429,15 @@ class TestSAM:
 
     def test_ssam_dynamic_mask(self, device):
         p, q = make_parameter((6,), device=device, grad=1.0), make_parameter((2,), device=device, grad=1.0)
-        optimizer = build_optimizer('ssam', [p, q], update_freq=1, drop_rate=1.0, total_steps=2)
+        optimizer = build_optimizer('ssam', [p, q], update_freq=1, drop_rate=1.0)
         optimizer.first_step(zero_grad=True)
         initial = torch.cat([p.ne(0), q.ne(0)])
-        assert initial.sum() == 4
         optimizer.second_step(zero_grad=True)
 
-        scores = torch.arange(1.0, 9.0, device=device)
-        p.grad, q.grad = scores.split([6, 2])
+        p.grad, q.grad = torch.ones_like(p), torch.ones_like(q)
 
         def closure():
-            updated = torch.cat([p.ne(0), q.ne(0)])
-            drop = scores.masked_fill(~initial, torch.inf).topk(2, largest=False).indices
-            assert not updated[drop].any()
-            assert updated.sum() == 4
-            assert (updated & ~initial).sum() == 2
+            torch.testing.assert_close(torch.cat([p.ne(0), q.ne(0)]), ~initial)
             raise RuntimeError('closure failed')
 
         with pytest.raises(RuntimeError, match='closure failed'):

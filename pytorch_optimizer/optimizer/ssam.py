@@ -7,6 +7,7 @@ from torch.optim import SGD, Optimizer
 from pytorch_optimizer.base.exception import NoClosureError, NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, OptimizerType, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 
 
@@ -97,10 +98,10 @@ class SSAM(BaseOptimizer):
                 continue
 
             grads = torch.autograd.grad(loss, params, retain_graph=True, allow_unused=True)
-            for score, grad in zip(scores, grads):
-                if grad is not None:
-                    grad = grad.to(score.dtype)
-                    score.addcmul_(grad, grad)
+            pairs = [(score, grad.float()) for score, grad in zip(scores, grads) if grad is not None]
+            if pairs:
+                sample_scores, sample_grads = zip(*pairs)
+                torch._foreach_addcmul_(sample_scores, sample_grads, sample_grads)
 
         if num_samples == 0:
             raise ValueError('fisher_closure must yield at least one per-sample loss')
@@ -133,9 +134,9 @@ class SSAM(BaseOptimizer):
 
             mask = torch.cat([self.state[p]['mask'].reshape(-1).to(device) for p in params])
             scores = torch.cat([
-                (p.grad.abs().reshape(-1).to(device) if p.grad is not None else torch.zeros(p.numel(), device=device))
+                (p.grad.reshape(-1).to(device) if p.grad is not None else torch.zeros(p.numel(), device=device))
                 for p in params
-            ])
+            ]).abs_()
             active, inactive = mask.nonzero().flatten(), (~mask).nonzero().flatten()
             drop = active[scores[active].topk(num_drop, largest=False, sorted=False).indices]
             grow = inactive[torch.randperm(inactive.numel(), device=device)[:num_drop]]
@@ -169,23 +170,35 @@ class SSAM(BaseOptimizer):
 
         for group in self.param_groups:
             scale = group['rho'] / grad_norm
-            for p in group['params']:
-                if p.grad is None or not p.requires_grad:
-                    continue
+            params = [p for p in group['params'] if p.grad is not None and p.requires_grad]
 
+            if self.can_use_foreach(group, group.get('foreach'), dtypes=(torch.float32,), default_on_cuda=True):
+                for batch in group_tensors_by_device_and_dtype(
+                    params, [p.grad for p in params], {'masks': [self.state[p]['mask'] for p in params]}
+                ):
+                    saved = [torch.empty_like(p) for p in batch['params']]
+                    torch._foreach_copy_(saved, batch['params'])
+                    for p, old_p in zip(batch['params'], saved):
+                        self.state[p]['old_p'] = old_p
+
+                    scaled_masks = torch._foreach_mul(batch['masks'], scale.to(batch['params'][0].device))
+                    torch._foreach_addcmul_(batch['params'], batch['grads'], scaled_masks)
+
+                continue
+
+            for p in params:
                 self.state[p]['old_p'] = p.clone()
-                grad = p.grad.float() if p.grad.dtype in (torch.float16, torch.bfloat16) else p.grad
-                p.add_(grad * scale.to(p.device) * self.state[p]['mask'])
+                p.addcmul_(p.grad, self.state[p]['mask'] * scale.to(p.device))
 
         if zero_grad:
             self.zero_grad()
 
     @torch.no_grad()
     def _restore_weights(self) -> None:
-        for group in self.param_groups:
-            for p in group['params']:
-                if 'old_p' in self.state[p]:
-                    p.copy_(self.state[p].pop('old_p'))
+        params = [p for group in self.param_groups for p in group['params'] if 'old_p' in self.state[p]]
+        saved = [self.state[p].pop('old_p') for p in params]
+        for batch in group_tensors_by_device_and_dtype(params, saved):
+            torch._foreach_copy_(batch['params'], batch['grads'])
 
     @torch.no_grad()
     def second_step(self, zero_grad: bool = False) -> None:
