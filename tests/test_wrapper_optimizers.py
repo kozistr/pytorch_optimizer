@@ -429,7 +429,7 @@ class TestSAM:
 
     def test_ssam_dynamic_mask(self, device):
         p, q = make_parameter((6,), device=device, grad=1.0), make_parameter((2,), device=device, grad=1.0)
-        optimizer = build_optimizer('ssam', [p, q], update_freq=1, drop_rate=1.0)
+        optimizer = build_optimizer('ssam', [p, q], update_freq=1, drop_rate=1.0, perturb_eps=0.0)
         optimizer.first_step(zero_grad=True)
         initial = torch.cat([p.ne(0), q.ne(0)])
         optimizer.second_step(zero_grad=True)
@@ -449,6 +449,9 @@ class TestSAM:
         optimizer.first_step(zero_grad=True)
         assert p.ne(0).sum() == 3
         optimizer.second_step(zero_grad=True)
+
+        p.grad = torch.zeros_like(p)
+        optimizer.step(lambda: torch.testing.assert_close(p, torch.zeros_like(p)))
 
     @pytest.mark.parametrize('optimizer', [SAM, WSAM, LookSAM, BSAM, FriendlySAM])
     def test_sam_family_methods(self, optimizer):

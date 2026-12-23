@@ -164,9 +164,10 @@ class SSAM(BaseOptimizer):
             if initialize or group['ssam_step'] % group['update_freq'] == 0:
                 self._update_mask(params, group, initialize)
 
-        grad_norm = get_global_gradient_norm(self.param_groups).sqrt_().squeeze_(0)
-        grad_norm.add_(self.param_groups[0]['perturb_eps'])
-        grad_norm.masked_fill_(grad_norm == 0.0, 1.0)
+        perturb_eps = self.param_groups[0]['perturb_eps']
+        grad_norm = get_global_gradient_norm(self.param_groups).sqrt_().squeeze_(0).add_(perturb_eps)
+        if perturb_eps < torch.finfo(grad_norm.dtype).tiny:
+            grad_norm.masked_fill_(grad_norm == 0.0, 1.0)
 
         for group in self.param_groups:
             scale = group['rho'] / grad_norm
