@@ -108,6 +108,19 @@ class Kron(BaseOptimizer):
     def __str__(self) -> str:
         return 'Kron'
 
+    def load_state_dict(self, state_dict: dict) -> None:
+        super().load_state_dict(state_dict)
+
+        for group, saved_group in zip(self.param_groups, state_dict['param_groups']):
+            mu_dtype, precondition_dtype = group['mu_dtype'], group['precondition_dtype']
+
+            for p, key in zip(group['params'], saved_group['params']):
+                saved_state = state_dict['state'].get(key, {})
+                if mu_dtype is not None and 'momentum_buffer' in saved_state:
+                    self.state[p]['momentum_buffer'] = saved_state['momentum_buffer'].to(p.device, mu_dtype)
+                if precondition_dtype is not None and 'Q' in saved_state:
+                    self.state[p]['Q'] = [q.to(p.device, precondition_dtype) for q in saved_state['Q']]
+
     def init_group(self, group: ParamGroup, **kwargs) -> None:
         if 'step' not in group:
             group['step'] = 0
