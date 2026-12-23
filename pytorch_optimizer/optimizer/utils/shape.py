@@ -26,4 +26,4 @@ def merge_small_dims(shape_to_merge: list[int] | torch.Size, max_dim: int) -> li
 
     merged_shape.append(product)
 
-    return merged_shape if len(merged_shape) > 1 else [1]
+    return merged_shape

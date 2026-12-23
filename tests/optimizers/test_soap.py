@@ -9,6 +9,7 @@ class TestSoap:
     @pytest.mark.parametrize(
         'params',
         [
+            {'merge_dims': True},
             {'merge_dims': True, 'precondition_1d': True, 'max_precondition_dim': 4, 'precondition_frequency': 1},
             {
                 'merge_dims': True,
