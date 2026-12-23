@@ -137,6 +137,7 @@ def test_compute_power(monkeypatch):
 
 def test_merge_small_dims():
     assert merge_small_dims([1, 2, 512, 1, 2048, 1, 3, 4], max_dim=1024) == [1024, 2048, 12]
+    assert merge_small_dims([8, 3, 3, 3], max_dim=1024) == [216]
     assert merge_small_dims([1, 2, 768, 1, 2048], max_dim=1024) == [2, 768, 2048]
     assert merge_small_dims([1, 1, 1], max_dim=1) == [1]
 
