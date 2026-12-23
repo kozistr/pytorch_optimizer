@@ -166,7 +166,7 @@ class SSAM(BaseOptimizer):
 
         perturb_eps = self.param_groups[0]['perturb_eps']
         grad_norm = get_global_gradient_norm(self.param_groups).sqrt_().squeeze_(0).add_(perturb_eps)
-        if perturb_eps < torch.finfo(grad_norm.dtype).tiny:
+        if perturb_eps == 0.0:
             grad_norm.masked_fill_(grad_norm == 0.0, 1.0)
 
         for group in self.param_groups:
