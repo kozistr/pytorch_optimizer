@@ -39,6 +39,24 @@ def test_scalable_shampoo_pre_conditioner_with_svd(pre_conditioner_type):
             torch.testing.assert_close(param.grad, torch.ones_like(param))
 
 
+def test_shampoo_maximize_with_momentum():
+    ascent_params = [make_parameter(shape) for shape in ((4, 3), (3,))]
+    descent_params = [param.detach().clone().requires_grad_() for param in ascent_params]
+    ascent = build_optimizer('shampoo', ascent_params, lr=0.1, momentum=0.9, maximize=True)
+    descent = build_optimizer('shampoo', descent_params, lr=0.1, momentum=0.9)
+
+    for _ in range(3):
+        for ascent_param, descent_param in zip(ascent_params, descent_params):
+            ascent_param.grad = torch.randn_like(ascent_param)
+            descent_param.grad = -ascent_param.grad
+
+        ascent.step()
+        descent.step()
+
+        for ascent_param, descent_param in zip(ascent_params, descent_params):
+            torch.testing.assert_close(ascent_param, descent_param)
+
+
 class TestShampooUtils:
     def test_to_real(self):
         complex_tensor = torch.tensor(1.0j + 2.0, dtype=torch.complex64)
