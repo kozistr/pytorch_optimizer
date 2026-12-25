@@ -101,4 +101,4 @@ SKIP_CREATE_OPTIMIZER = NATIVE_OPTIMIZERS | {'demo', 'distributedmuon'}
 
 
 SKIP_NO_GRADIENT_TEST = SKIP_CAPABILITY_PROBE - {'bsam'}
-SKIP_BF16_OPTIMIZERS = frozenset({'adai', 'prodigy', 'nero', 'lorarite'})
+SKIP_BF16_OPTIMIZERS = frozenset({'prodigy', 'nero', 'lorarite'})
