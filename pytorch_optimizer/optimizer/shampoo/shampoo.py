@@ -84,7 +84,7 @@ class Shampoo(BaseOptimizer):
 
             if len(state) == 0:
                 if group['momentum'] > 0.0:
-                    state['momentum_buffer'] = grad.clone()
+                    state['momentum_buffer'] = -grad if self.maximize else grad.clone()
 
                 for dim_id, dim in enumerate(grad.size()):
                     state[f'pre_cond_{dim_id}'] = (
