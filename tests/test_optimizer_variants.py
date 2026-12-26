@@ -17,6 +17,7 @@ from tests.utils import Trainer, build_optimizer, build_optimizer_parameters, id
             ('adalite', {}),
             ('apollo', {}),
             ('kron', {'pre_conditioner_update_probability': 0.0, 'balance_prob': 0.0}),
+            ('prodigy', {'d0': 0.1}),
         )
         for foreach in ([False, True] if name in FOREACH_OPTIMIZERS else [False])
     ],
