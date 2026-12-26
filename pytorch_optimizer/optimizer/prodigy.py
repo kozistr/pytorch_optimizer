@@ -161,6 +161,9 @@ class Prodigy(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        if not group['weight_decouple']:
+            self.apply_weight_decay_foreach(params, grads, d_lr, group['weight_decay'], False, group['fixed_decay'])
+
         differences = torch._foreach_sub(state['p0'], params)
         for grad, difference in zip(grads, differences):
             value = torch.dot(grad.flatten(), difference.flatten())
@@ -186,9 +189,8 @@ class Prodigy(BaseOptimizer):
         d: float | torch.Tensor,
         d_lr: float | torch.Tensor,
     ) -> None:
-        self.apply_weight_decay_foreach(
-            params, grads, d_lr, group['weight_decay'], group['weight_decouple'], group['fixed_decay']
-        )
+        if group['weight_decouple']:
+            self.apply_weight_decay_foreach(params, grads, d_lr, group['weight_decay'], True, group['fixed_decay'])
 
         de_noms = torch._foreach_sqrt(state['exp_avg_sq'])
 
@@ -271,6 +273,9 @@ class Prodigy(BaseOptimizer):
 
                 self.maximize_gradient(grad, maximize=self.maximize)
 
+                if not group['weight_decouple']:
+                    self.apply_weight_decay(p, grad, d_lr, group['weight_decay'], False, group['fixed_decay'])
+
                 state = self.state[p]
 
                 p0, exp_avg, exp_avg_sq = state['p0'], state['exp_avg'], state['exp_avg_sq']
@@ -325,14 +330,8 @@ class Prodigy(BaseOptimizer):
 
                 exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']
 
-                self.apply_weight_decay(
-                    p,
-                    p.grad,
-                    lr=d_lr,
-                    weight_decay=group['weight_decay'],
-                    weight_decouple=group['weight_decouple'],
-                    fixed_decay=group['fixed_decay'],
-                )
+                if group['weight_decouple']:
+                    self.apply_weight_decay(p, None, d_lr, group['weight_decay'], True, group['fixed_decay'])
 
                 de_nom = exp_avg_sq.sqrt()
 
