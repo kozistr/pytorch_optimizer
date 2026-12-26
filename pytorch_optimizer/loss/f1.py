@@ -17,7 +17,7 @@ class SoftF1Loss(nn.Module):
         self.eps = eps
 
     def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor) -> torch.Tensor:
-        """Compute the loss for predictions and targets.
+        """Compute the loss with float32 reductions to avoid overflow on large half-precision masks.
 
         Args:
             y_pred: Binary probabilities, with the same shape as `y_true`.
@@ -27,9 +27,9 @@ class SoftF1Loss(nn.Module):
             torch.Tensor: Scalar loss, `1 - soft_f_beta`.
 
         """
-        tp = (y_true * y_pred).sum().float()
-        fp = ((1 - y_true) * y_pred).sum().float()
-        fn = (y_true * (1 - y_pred)).sum().float()
+        tp = (y_true * y_pred).sum(dtype=torch.float32)
+        fp = ((1 - y_true) * y_pred).sum(dtype=torch.float32)
+        fn = (y_true * (1 - y_pred)).sum(dtype=torch.float32)
 
         p = tp / (tp + fp + self.eps)
         r = tp / (tp + fn + self.eps)
