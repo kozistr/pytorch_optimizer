@@ -57,7 +57,7 @@ def get_scalar_ratio(scalar: float, use_shadow: bool) -> float:
 
 
 def get_emo_drive(state: dict, loss: float | torch.Tensor, use_shadow: bool) -> tuple[float, float, float]:
-    """Compute the update scale, shadow ratio, and trust value from loss trends."""
+    """Update the shared loss averages once per step and return the update scale, shadow ratio, and trust."""
     ema = update_ema(state, loss)
     scalar = compute_scalar(ema)
     coef = get_coef(scalar)
@@ -228,13 +228,14 @@ class EmoNavi(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
+        use_shadow = any(group['use_shadow'] for group in self.param_groups)
+        emo_drive, ratio, trust = get_emo_drive(self.state, loss, use_shadow)
+
         for group in self.param_groups:
             self.init_group(group)
             group['step'] += 1
 
             beta1, beta2 = group['betas']
-
-            emo_drive, ratio, trust = get_emo_drive(self.state, loss, group['use_shadow'])
 
             if self.can_use_foreach(group, group.get('foreach')):
                 keys = ['exp_avg', 'exp_avg_sq']
@@ -413,13 +414,14 @@ class EmoLynx(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
+        use_shadow = any(group['use_shadow'] for group in self.param_groups)
+        emo_drive, ratio, trust = get_emo_drive(self.state, loss, use_shadow)
+
         for group in self.param_groups:
             self.init_group(group)
             group['step'] += 1
 
             beta1, beta2 = group['betas']
-
-            emo_drive, ratio, trust = get_emo_drive(self.state, loss, group['use_shadow'])
 
             if self.can_use_foreach(group, group.get('foreach')):
                 keys = ['exp_avg']
@@ -626,13 +628,14 @@ class EmoFact(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
+        use_shadow = any(group['use_shadow'] for group in self.param_groups)
+        emo_drive, ratio, trust = get_emo_drive(self.state, loss, use_shadow)
+
         for group in self.param_groups:
             self.init_group(group)
             group['step'] += 1
 
             beta1, beta2 = group['betas']
-
-            emo_drive, ratio, trust = get_emo_drive(self.state, loss, group['use_shadow'])
 
             if self.can_use_foreach(group, group.get('foreach')):
                 for factored in (True, False):
