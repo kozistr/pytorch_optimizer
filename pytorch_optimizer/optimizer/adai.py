@@ -145,9 +145,8 @@ class Adai(BaseOptimizer):
         torch._foreach_pow_(beta1s, 1.0 / (3.0 - 2.0 * group['dampening']))
         torch._foreach_mul_(beta1s, beta0)
         # Clamp strictly below 1.0 in each tensor's dtype so 1.0 - beta1_prod stays positive.
-        beta1s = [
-            (1.0 - beta1).clamp_(0.0, 1.0 - max(group['eps'], torch.finfo(beta1.dtype).eps)) for beta1 in beta1s
-        ]
+        eps: float = max(group['eps'], torch.finfo(params[0].dtype).eps)
+        beta1s = [(1.0 - beta1).clamp_(0.0, 1.0 - eps) for beta1 in beta1s]
         beta3s = [(1.0 - beta1).pow_(group['dampening']) for beta1 in beta1s]
         torch._foreach_mul_(state['beta1_prod'], beta1s)
         torch._foreach_mul_(state['exp_avg'], beta1s)
@@ -195,6 +194,7 @@ class Adai(BaseOptimizer):
                     )
                 continue
 
+            eps: float = max((group['eps'], *(torch.finfo(p.dtype).eps for p in group['params'])))
             for p in group['params']:
                 if p.grad is None:
                     continue
@@ -247,6 +247,7 @@ class Adai(BaseOptimizer):
                     )
                 continue
 
+            eps: float = max((group['eps'], *(torch.finfo(p.dtype).eps for p in group['params'])))
             for p in group['params']:
                 if p.grad is None:
                     continue
@@ -272,7 +273,7 @@ class Adai(BaseOptimizer):
                     1.0
                     - (exp_avg_sq_hat / exp_avg_sq_hat_mean).pow_(1.0 / (3.0 - 2.0 * group['dampening'])).mul_(beta0)
                 )
-                beta1.clamp_(0.0, 1.0 - max(group['eps'], torch.finfo(beta1.dtype).eps))
+                beta1.clamp_(0.0, 1.0 - eps)
                 beta3 = (1.0 - beta1).pow_(group['dampening'])
 
                 beta1_prod = state['beta1_prod']
