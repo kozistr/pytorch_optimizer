@@ -252,14 +252,12 @@ class Adai(BaseOptimizer):
                 if p.grad is None:
                     continue
 
-                grad = p.grad
-
                 state = self.state[p]
 
                 if group['stable_weight_decay'] and group['weight_decay'] > 0.0:
                     self.apply_weight_decay(
                         p=p,
-                        grad=grad,
+                        grad=p.grad,
                         lr=group['lr'],
                         weight_decay=group['weight_decay'],
                         weight_decouple=group['weight_decouple'],
@@ -279,7 +277,7 @@ class Adai(BaseOptimizer):
                 beta1_prod = state['beta1_prod']
                 beta1_prod.mul_(beta1)
 
-                exp_avg.mul_(beta1).addcmul_(beta3, grad)
+                exp_avg.mul_(beta1).addcmul_(beta3, p.grad)
                 exp_avg_hat = exp_avg.div(1.0 - beta1_prod).mul_(math.pow(beta0, 1.0 - group['dampening']))
 
                 p.add_(exp_avg_hat, alpha=-group['lr'])
