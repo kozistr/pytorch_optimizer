@@ -72,3 +72,24 @@ class TestLomo:
         scaler.decrease_loss_scale()
         scaler.update_scale(overflow=False)
         assert scaler.loss_scale == 2.0 ** 15
+
+    def test_dynamic_scaler_resets_overflow_history_on_growth(self):
+        scaler = DynamicLossScaler(init_scale=8.0, scale_window=2, tolerance=0.75)
+
+        # The first overflow is tolerated: 1 / 2 < 0.75.
+        for overflow in (False, True, False, False):
+            scaler.update_scale(overflow=overflow)
+        assert scaler.loss_scale == 16.0
+        assert scaler.overflows_since_rescale == 0
+
+        # One overflow in two events at the *new* scale is tolerated.
+        for overflow in (False, True):
+            scaler.update_scale(overflow=overflow)
+        assert scaler.loss_scale == 16.0
+        assert scaler.overflows_since_rescale == 1
+
+        # Consecutive overflows eventually reach tolerance, then reset history.
+        for _ in range(2):
+            scaler.update_scale(overflow=True)
+        assert scaler.loss_scale == 8.0
+        assert scaler.overflows_since_rescale == 0
