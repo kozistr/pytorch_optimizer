@@ -77,6 +77,17 @@ class TestBinaryCE:
 
         assert float(loss) == pytest.approx(0.38905364, abs=1e-6)
 
+    def test_soft_f1_loss_large_half_precision_mask(self):
+        criterion = SoftF1Loss()
+        y_pred = torch.full((1, 1, 512, 512), 0.5, dtype=torch.float16, requires_grad=True)
+        y_true = torch.ones_like(y_pred)
+
+        loss = criterion(y_pred, y_true)
+        loss.backward()
+
+        torch.testing.assert_close(loss, torch.tensor(1.0 / 3.0))
+        assert torch.isfinite(y_pred.grad).all()
+
     @pytest.mark.parametrize('recipe', [(0.5, 0.375), (2.0, 0.70588235)])
     def test_soft_f1_loss_beta(self, recipe):
         beta, expected_loss = recipe
