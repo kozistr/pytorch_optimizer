@@ -202,7 +202,9 @@ class Kron(BaseOptimizer):
                         state['Q'],
                         state['expressions'],
                         torch.randn_like(de_biased_momentum, dtype=precondition_dtype),
-                        de_biased_momentum if group['momentum_into_precondition_update'] else grad,
+                        de_biased_momentum
+                        if group['momentum_into_precondition_update']
+                        else grad.to(dtype=precondition_dtype, non_blocking=True),
                         group['precondition_lr'],
                         self.eps,
                     )
