@@ -144,7 +144,9 @@ class Adai(BaseOptimizer):
         torch._foreach_div_(beta1s, exp_avg_sq_hat_mean)
         torch._foreach_pow_(beta1s, 1.0 / (3.0 - 2.0 * group['dampening']))
         torch._foreach_mul_(beta1s, beta0)
-        beta1s = [(1.0 - beta1).clamp_(0.0, 1.0 - group['eps']) for beta1 in beta1s]
+        # Clamp strictly below 1.0 in each tensor's dtype so 1.0 - beta1_prod stays positive.
+        eps: float = max(group['eps'], torch.finfo(params[0].dtype).eps)
+        beta1s = [(1.0 - beta1).clamp_(0.0, 1.0 - eps) for beta1 in beta1s]
         beta3s = [(1.0 - beta1).pow_(group['dampening']) for beta1 in beta1s]
         torch._foreach_mul_(state['beta1_prod'], beta1s)
         torch._foreach_mul_(state['exp_avg'], beta1s)
@@ -192,6 +194,7 @@ class Adai(BaseOptimizer):
                     )
                 continue
 
+            eps: float = max((group['eps'], *(torch.finfo(p.dtype).eps for p in group['params'])))
             for p in group['params']:
                 if p.grad is None:
                     continue
@@ -244,18 +247,17 @@ class Adai(BaseOptimizer):
                     )
                 continue
 
+            eps: float = max((group['eps'], *(torch.finfo(p.dtype).eps for p in group['params'])))
             for p in group['params']:
                 if p.grad is None:
                     continue
-
-                grad = p.grad
 
                 state = self.state[p]
 
                 if group['stable_weight_decay'] and group['weight_decay'] > 0.0:
                     self.apply_weight_decay(
                         p=p,
-                        grad=grad,
+                        grad=p.grad,
                         lr=group['lr'],
                         weight_decay=group['weight_decay'],
                         weight_decouple=group['weight_decouple'],
@@ -268,13 +270,14 @@ class Adai(BaseOptimizer):
                 beta1 = (
                     1.0
                     - (exp_avg_sq_hat / exp_avg_sq_hat_mean).pow_(1.0 / (3.0 - 2.0 * group['dampening'])).mul_(beta0)
-                ).clamp_(0.0, 1.0 - group['eps'])
+                )
+                beta1.clamp_(0.0, 1.0 - eps)
                 beta3 = (1.0 - beta1).pow_(group['dampening'])
 
                 beta1_prod = state['beta1_prod']
                 beta1_prod.mul_(beta1)
 
-                exp_avg.mul_(beta1).addcmul_(beta3, grad)
+                exp_avg.mul_(beta1).addcmul_(beta3, p.grad)
                 exp_avg_hat = exp_avg.div(1.0 - beta1_prod).mul_(math.pow(beta0, 1.0 - group['dampening']))
 
                 p.add_(exp_avg_hat, alpha=-group['lr'])
