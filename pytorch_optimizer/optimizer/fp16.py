@@ -76,6 +76,7 @@ class DynamicLossScaler:
             # increase the loss scale by scale factor
             self.loss_scale *= self.scale_factor
             self.last_rescale_iter = self.iter
+            self.overflows_since_rescale = 0
 
         self.iter += 1
 
