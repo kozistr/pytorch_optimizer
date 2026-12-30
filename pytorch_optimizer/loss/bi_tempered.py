@@ -299,11 +299,11 @@ class BinaryBiTemperedLogisticLoss(nn.Module):
         ).unsqueeze(dim=1)
 
         if self.ignore_index is not None:
-            mask = targets.eq(self.ignore_index)
-            loss = torch.masked_fill(loss, mask, value=0)
+            mask = ~targets.eq(self.ignore_index)
+            loss = torch.masked_fill(loss, ~mask, value=0)
 
         if self.reduction == 'mean':
-            loss = loss.mean()
+            loss = loss.sum() / mask.sum().clamp_min(1) if self.ignore_index is not None else loss.mean()
         elif self.reduction == 'sum':
             loss = loss.sum()
         return loss

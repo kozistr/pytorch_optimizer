@@ -241,7 +241,7 @@ def test_bi_tempered_log_loss(recipe):
 
 
 @pytest.mark.parametrize(
-    'recipe', [('mean', 0.0306684), ('sum', 0.0613368), ('none', torch.FloatTensor([[[0.0000, 0.0613]]]))]
+    'recipe', [('mean', 0.0613368), ('sum', 0.0613368), ('none', torch.FloatTensor([[[0.0000, 0.0613]]]))]
 )
 def test_binary_bi_tempered_log_loss(recipe):
     reduction, expected_loss = recipe
