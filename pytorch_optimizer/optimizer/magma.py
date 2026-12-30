@@ -180,15 +180,17 @@ class Magma(BaseOptimizer):
 
         return None
 
-    def _capture_gradients(self, saved: list[tuple[Tensor, Tensor | None, Tensor]]) -> None:
-        for index, (parameter, _, snapshot) in enumerate(saved):
+    def _capture_gradients(self, saved: list[tuple[Tensor, Tensor | None, Tensor, bool]]) -> None:
+        for index, (parameter, _, snapshot, maximize) in enumerate(saved):
             gradient = parameter.grad.detach().clone() if parameter.grad is not None else None
-            saved[index] = (parameter, gradient, snapshot)
+            saved[index] = (parameter, gradient, snapshot, maximize)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
-        saved: list[tuple[Tensor, Tensor | None, Tensor]] = []
+        saved: list[tuple[Tensor, Tensor | None, Tensor, bool]] = []
         for group in self.param_groups:
+            maximize = group.get('maximize', getattr(self.optimizer, 'maximize', False))
+
             for parameter in group['params']:
                 if torch.is_complex(parameter):
                     raise NoComplexParameterError(str(self))
@@ -196,7 +198,7 @@ class Magma(BaseOptimizer):
                     continue
                 if closure is not None or parameter.grad is not None:
                     gradient = parameter.grad.detach().clone() if parameter.grad is not None else None
-                    saved.append((parameter, gradient, parameter.detach().clone()))
+                    saved.append((parameter, gradient, parameter.detach().clone(), maximize))
 
         if closure is not None:
 
@@ -211,7 +213,7 @@ class Magma(BaseOptimizer):
 
         params, grads, snapshots, moments, alignments = [], [], [], [], []
         mask_probabilities: dict[torch.device, Tensor] = {}
-        for parameter, gradient, snapshot in saved:
+        for parameter, gradient, snapshot, maximize in saved:
             if gradient is None or gradient.is_sparse:
                 continue
 
@@ -226,6 +228,8 @@ class Magma(BaseOptimizer):
                     parameter_state['momentum'] = torch.zeros_like(parameter)
                 parameter_state['momentum'].lerp_(gradient, weight=1.0 - self.momentum_beta)
                 moment = parameter_state['momentum']
+            else:
+                self.maximize_gradient(gradient, maximize=maximize)
 
             if self.foreach is False or (self.foreach is None and not parameter.is_cuda):
                 cosine = torch.nn.functional.cosine_similarity(
