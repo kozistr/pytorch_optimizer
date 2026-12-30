@@ -21,9 +21,9 @@ def un_flatten_grad(grads: torch.Tensor, shapes: list[int]) -> list[torch.Tensor
     idx: int = 0
     un_flatten_grads: list[torch.Tensor] = []
     for shape in shapes:
-        length = np.prod(shape)
+        length = int(np.prod(shape))
         un_flatten_grads.append(grads[idx:idx + length].view(shape).clone())  # fmt: skip
-        idx += int(length)
+        idx += length
     return un_flatten_grads
 
 
