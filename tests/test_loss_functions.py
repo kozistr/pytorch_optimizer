@@ -263,8 +263,8 @@ def test_binary_bi_tempered_log_loss(recipe):
 def test_tverysky_loss():
     criterion = TverskyLoss(alpha=0.5, beta=0.5)
 
-    y_pred = torch.arange(0.0, 1.0, 0.1)
-    y_true = torch.FloatTensor([0.0] * 5 + [1.0] * 5)
+    y_pred = torch.arange(0.0, 1.0, 0.1).view(2, 5).t()
+    y_true = torch.FloatTensor([0.0] * 5 + [1.0] * 5).view(2, 5).t()
 
     loss = criterion(y_pred, y_true)
 
