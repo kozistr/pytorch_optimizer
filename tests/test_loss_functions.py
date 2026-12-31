@@ -241,7 +241,7 @@ def test_bi_tempered_log_loss(recipe):
 
 
 @pytest.mark.parametrize(
-    'recipe', [('mean', 0.0306684), ('sum', 0.0613368), ('none', torch.FloatTensor([[[0.0000, 0.0613]]]))]
+    'recipe', [('mean', 0.0613368), ('sum', 0.0613368), ('none', torch.FloatTensor([[[0.0000, 0.0613]]]))]
 )
 def test_binary_bi_tempered_log_loss(recipe):
     reduction, expected_loss = recipe
@@ -258,6 +258,24 @@ def test_binary_bi_tempered_log_loss(recipe):
         torch.testing.assert_close(loss, expected_loss, rtol=1e-4, atol=1e-4)
     else:
         assert float(loss) == pytest.approx(expected_loss, abs=1e-6)
+
+
+@pytest.mark.parametrize('ignore_index', [None, -100])
+@pytest.mark.parametrize(
+    ('loss_type', 'num_classes', 'target_type'),
+    [(BiTemperedLogisticLoss, 2, torch.long), (BinaryBiTemperedLogisticLoss, 1, torch.float16)],
+)
+def test_bi_tempered_loss_mean_does_not_overflow_in_half_precision(loss_type, num_classes, target_type, ignore_index):
+    criterion = loss_type(0.8, 1.2, ignore_index=ignore_index, reduction='mean')
+
+    y_pred = torch.full((100_000, num_classes), 4.0, dtype=torch.float16)
+    y_pred[:, 1:] = -4.0
+    y_true = torch.ones(100_000, dtype=target_type) if num_classes > 1 else torch.zeros(100_000, 1, dtype=target_type)
+
+    loss = criterion(y_pred, y_true)
+
+    assert loss.dtype == torch.float16
+    assert float(loss) == pytest.approx(float(criterion(y_pred[:1], y_true[:1])), rel=1e-2)
 
 
 def test_tverysky_loss():
