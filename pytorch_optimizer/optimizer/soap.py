@@ -231,8 +231,15 @@ class SOAP(BaseOptimizer):
                 matrices.append([])
                 continue
 
-            matrix_product = m @ o
+            dtype = torch.float64 if m.dtype == torch.float64 else torch.float32
+            matrix_product = (m @ o).to(dtype)
             est_eig = (o * matrix_product).sum(dim=-2)
+            scale = est_eig.abs().amax(dim=-1, keepdim=True)
+
+            # Keep the old basis in directions where QR would otherwise depend on roundoff.
+            lift = scale * min(64 * o.size(-1) * torch.finfo(dtype).eps, 0.125)
+            matrix_product.addcmul_(o, lift.unsqueeze(-2))
+            est_eig.masked_fill_(est_eig.abs() <= lift, 0.0)
             sort_idx = torch.argsort(est_eig, dim=-1, descending=True, stable=True)
             power_iter = matrix_product.gather(-1, sort_idx.unsqueeze(-2).expand_as(matrix_product))
             if batch:
@@ -241,9 +248,8 @@ class SOAP(BaseOptimizer):
             else:
                 exp_avg_sq = exp_avg_sq.index_select(ind, sort_idx)
 
-            dtype = torch.float64 if power_iter.dtype == torch.float64 else torch.float32
-            q = qr_basis(power_iter.to(dtype)).to(o.dtype)
-            q = torch.where(m.abs().amax(dim=(-2, -1), keepdim=True) == 0, o, q)
+            q = qr_basis(power_iter).to(o.dtype)
+            q = torch.where(scale.unsqueeze(-2) == 0, o, q)
             matrices.append(q)
 
         if merge_dims:
@@ -377,7 +383,8 @@ class SOAP(BaseOptimizer):
 
         for key in ('exp_avg', 'exp_avg_sq'):
             torch._foreach_copy_([state[key] for state in states], list(batch[key].unbind()))
-        for key in ('GG', 'Q'):
+        keys = ('GG', 'Q') if step % states[0]['precondition_frequency'] == 0 else ('GG',)
+        for key in keys:
             for axis, mat in enumerate(batch[key]):
                 if len(mat) > 0:
                     torch._foreach_copy_([state[key][axis] for state in states], list(mat.unbind()))

@@ -10,10 +10,11 @@ from tests.utils import build_optimizer
 class TestSoap:
     def test_batched_momentum_refresh(self, device):
         params = [make_parameter((2, 3), device=device, dtype=torch.float64) for _ in range(2)]
-        optimizer = build_optimizer('soap', params, foreach=True, precondition_frequency=1, betas=(0.5, 0.9))
+        optimizer = build_optimizer('soap', params, foreach=True, precondition_frequency=2, betas=(0.5, 0.9))
         optimizer.step()
         grad = torch.arange(1, 7, device=device, dtype=torch.float64).reshape(2, 3)
         params[0].grad, params[1].grad = grad, grad.flip(0)
+        optimizer.step()
         optimizer.step()
 
         checkpoint = deepcopy(optimizer.state_dict())
@@ -21,7 +22,7 @@ class TestSoap:
         checkpoint['param_groups'][0]['foreach'] = False
         for p, saved in zip(params, checkpoint['state'].values()):
             state = optimizer.state[p]
-            saved['exp_avg'] = 0.5 * p.grad
+            saved['exp_avg'] = 0.75 * p.grad
             momentum = optimizer.project(state['exp_avg'], state, project_type='backward')
             torch.testing.assert_close(momentum, saved['exp_avg'])
 
@@ -33,6 +34,17 @@ class TestSoap:
         optimizer.step()
         restored.step()
         torch.testing.assert_close(params, reference)
+
+    def test_rank_deficient_refresh(self, device):
+        param = make_parameter((3, 1), device=device)
+        param.grad[0] = 1.0
+        optimizer = build_optimizer('soap', [param], precondition_frequency=1)
+        optimizer.step()
+
+        basis = torch.tensor([[1.0, 0.0, 0.0], [0.0, 0.6, -0.8], [0.0, 0.8, 0.6]], device=device)
+        optimizer.state[param]['Q'][0].copy_(basis)
+        optimizer.step()
+        torch.testing.assert_close(optimizer.state[param]['Q'][0], basis)
 
     @pytest.mark.parametrize(
         'params',
