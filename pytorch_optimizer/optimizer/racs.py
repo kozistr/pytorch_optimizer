@@ -341,7 +341,12 @@ class Alice(BaseOptimizer):
 
         c_t = math.sqrt(m - rank) * (grad - u @ sigma) / p.sqrt() if m >= rank else torch.zeros_like(grad)
 
-        n = gamma / max(torch.norm(c_t) / phi, gamma) if phi.item() > 0 else torch.ones_like(phi)
+        if phi.device.type == 'cpu':
+            n = gamma / max(torch.norm(c_t) / phi, gamma) if phi.item() > 0 else torch.ones_like(phi)
+        else:
+            # Keep both clipping decisions on device, including the initial zero norm.
+            ratio = torch.norm(c_t) / phi
+            n = torch.where((phi > 0) & (ratio >= gamma), gamma / ratio, 1.0)
 
         c_t.mul_(n)
         phi = torch.norm(c_t)
