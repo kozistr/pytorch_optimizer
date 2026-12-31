@@ -26,6 +26,11 @@ def _check_sharded_muon(_rank):
 def _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method):
     shapes = [(3, 2), (2, 3), (3, 2, 1), (6, 2), (1, 2), (3, 2), (3,)]
     reference = [make_parameter(shape, grad=None) for shape in shapes]
+    options = {'foreach': foreach, 'ns_method': ns_method, 'weight_decay': 0.1}
+    if optimizer_name == 'muon' and foreach:
+        reference[0] = make_parameter(shapes[0], dtype=torch.bfloat16, grad=None)
+        options['master_weight_bits'] = 32
+
     with torch.no_grad():
         for p in reference:
             p.copy_(torch.arange(p.numel()).reshape(p.shape) / 10.0)
@@ -42,7 +47,6 @@ def _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method):
             {'params': [params[6]], 'use_muon': False},
         ]
 
-    options = {'foreach': foreach, 'ns_method': ns_method, 'weight_decay': 0.1}
     optimizer = build_optimizer(optimizer_name, groups(sharded), **options)
     expected_optimizer = build_optimizer(optimizer_name, groups(reference), **options)
     logits = {'attn': torch.tensor([400.0, 100.0, 1600.0]), 'one_head': torch.tensor([400.0])}
@@ -50,7 +54,7 @@ def _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method):
 
     for step in range(2):
         for p, expected in zip(sharded, reference):
-            grad = (torch.arange(p.numel()).reshape(p.shape) - 2.0).roll(step, dims=0) / 10.0
+            grad = (torch.arange(p.numel(), dtype=p.dtype).reshape(p.shape) - 2.0).roll(step, dims=0) / 10.0
             p.grad = dtensor.distribute_tensor(grad, mesh, p.placements)
             expected.grad = grad.clone()
         optimizer.step(**step_options)
@@ -59,11 +63,12 @@ def _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method):
         for p, expected in zip(sharded, reference):
             torch.testing.assert_close(p.full_tensor(), expected, atol=1e-7, rtol=1e-6)
             for key, state in optimizer.state[p].items():
-                torch.testing.assert_close(
-                    state.full_tensor(), expected_optimizer.state[expected][key].reshape(state.shape)
-                )
+                value = expected_optimizer.state[expected][key]
+                if key == 'error_bits':
+                    value = value.view(torch.uint8)
+                torch.testing.assert_close(state.full_tensor(), value.reshape(state.shape))
                 assert state.placements == p.placements
-                assert state.to_local().shape == p.to_local().shape
+                assert state.to_local().shape[:p.ndim] == p.to_local().shape
 
 
 class TestMuon:

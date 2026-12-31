@@ -12,6 +12,7 @@ from pytorch_optimizer.optimizer.utils.matrix import (
     zero_power_via_gram_newton_schulz,
     zero_power_via_newton_schulz_5,
 )
+from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 
 
 def get_adjusted_lr(
@@ -72,14 +73,22 @@ class MuonBase(BaseOptimizer):
                 batches = [tensors]
 
             for batch in batches:
+                params = batch['params']
+                weights = params
+                if group.get('master_weight_bits') == 32 and params[0].dtype == torch.bfloat16:
+                    weights = [master_weight(p, self.state[p], group) for p in params]
+
                 self._step_foreach(
                     group,
-                    batch['params'],
+                    weights,
                     batch['grads'],
                     {key: batch[key] for key in keys},
                     bias_correction1,
                     bias_correction2,
                 )
+                if weights is not params:
+                    for p, weight in zip(params, weights):
+                        store_master_weight(p, self.state[p], weight)
 
     def _step_foreach(
         self,

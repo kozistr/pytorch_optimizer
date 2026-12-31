@@ -6,6 +6,7 @@ from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGr
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.matrix import qr_basis
 
 
 class KLShampoo(BaseOptimizer):
@@ -120,15 +121,6 @@ class KLShampoo(BaseOptimizer):
 
         return result if max_value is None else result.clamp_(max=max_value)
 
-    @staticmethod
-    def qr_basis(matrix: torch.Tensor) -> torch.Tensor:
-        """Return a QR basis with a positive diagonal in R."""
-        q, r = torch.linalg.qr(matrix)
-        signs = r.diagonal(dim1=-2, dim2=-1).sign()
-        signs.masked_fill_(signs == 0, 1.0)
-
-        return q * signs.unsqueeze(-2)
-
     def init_group(self, group: ParamGroup, **kwargs) -> None:
         if 'step' not in group:
             group['step'] = 0
@@ -200,7 +192,7 @@ class KLShampoo(BaseOptimizer):
                 momentum = self.project(state['exp_avg'], bases, backward=True)
 
             for dim, (statistic, basis) in enumerate(zip(state['GG'], bases)):
-                bases[dim] = self.qr_basis(statistic @ basis)
+                bases[dim] = qr_basis(statistic @ basis)
 
             if self._use_soap:
                 state['exp_avg'].copy_(self.project(momentum, bases))
@@ -267,9 +259,9 @@ class KLShampoo(BaseOptimizer):
 
         left_power, right_power = state['left'] @ q_left, state['right'] @ q_right
         if q_left.shape[-1] == q_right.shape[-1]:
-            q_left, q_right = self.qr_basis(torch.cat((left_power, right_power))).chunk(2)
+            q_left, q_right = qr_basis(torch.cat((left_power, right_power))).chunk(2)
         else:
-            q_left, q_right = self.qr_basis(left_power), self.qr_basis(right_power)
+            q_left, q_right = qr_basis(left_power), qr_basis(right_power)
 
         torch._foreach_copy_(states['q_left'], list(q_left.unbind()))
         torch._foreach_copy_(states['q_right'], list(q_right.unbind()))

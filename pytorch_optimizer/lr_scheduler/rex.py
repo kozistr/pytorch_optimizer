@@ -26,7 +26,7 @@ class REXScheduler(LRScheduler):
         self.min_lr = min_lr
 
         self.step_t: int = 0
-        self.base_lrs: list[float] = []
+        self.base_lrs = []
 
         # record current value in self._last_lr to match API from torch.optim.lr_scheduler
         self.last_lr: list[float] = [self.max_lr]

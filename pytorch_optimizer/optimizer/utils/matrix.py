@@ -282,9 +282,31 @@ def compute_power_svd(matrix: torch.Tensor, power: float) -> torch.Tensor:
     return ((u * s.unsqueeze(-2)) @ vh).to(matrix.dtype)
 
 
+def qr_basis(matrix: torch.Tensor) -> torch.Tensor:
+    """Return a QR basis with a positive diagonal in R."""
+    q, r = torch.linalg.qr(matrix)
+    signs = r.diagonal(dim1=-2, dim2=-1).sign()
+    signs.masked_fill_(signs == 0, 1.0)
+
+    return q * signs.unsqueeze(-2)
+
+
 def _orthogonalize_dtensor(g: torch.Tensor, helper: Callable[..., torch.Tensor], **kwargs) -> torch.Tensor:
     result = helper(g.full_tensor(), **kwargs)
     return DTensor.from_local(result, device_mesh=g.device_mesh).redistribute(placements=g.placements)
+
+
+def _normalize_matrix(g: torch.Tensor, dtype: torch.dtype, eps: float, safety_factor: float) -> torch.Tensor:
+    """Scale before squaring so a finite input cannot overflow its Frobenius norm."""
+    matrix = g if g.dtype == torch.float64 else g.float()
+    scale = matrix.abs().amax(dim=(-2, -1), keepdim=True).clamp_min_(eps)
+    scaled = matrix / scale
+    norm = scaled.norm(2, dim=(-2, -1), keepdim=True)
+    if safety_factor != 1.0:
+        norm.mul_(safety_factor)
+    norm = torch.maximum(norm, eps / scale)
+    x = torch.empty_like(matrix, dtype=dtype, memory_format=torch.contiguous_format)
+    return torch.div(scaled, norm, out=x)
 
 
 def zero_power_via_newton_schulz_5(
@@ -321,7 +343,7 @@ def zero_power_via_newton_schulz_5(
 
     if has_dtensor and isinstance(g, DTensor):
         return _orthogonalize_dtensor(
-            g.to(dtype=dtype),
+            g,
             zero_power_via_newton_schulz_5,
             num_steps=num_steps,
             eps=eps,
@@ -335,13 +357,7 @@ def zero_power_via_newton_schulz_5(
     coeff_sequence = [weight_schedule[min(i, len(weight_schedule) - 1)] for i in range(num_steps)]
 
     transpose: bool = g.size(-2) > g.size(-1)
-    x = g.mT if transpose else g
-    x = x.to(dtype=dtype, copy=True, memory_format=torch.contiguous_format)
-
-    norm = x.norm(2, dim=(-2, -1), keepdim=True)
-    if safety_factor != 1.0:
-        norm.mul_(safety_factor)
-    x.div_(norm.clamp_min_(eps))
+    x = _normalize_matrix(g.mT if transpose else g, dtype, eps, safety_factor)
 
     if x.ndim > 2:
         x = x.flatten(0, -3)
@@ -398,7 +414,7 @@ def zero_power_via_gram_newton_schulz(
 
     if has_dtensor and isinstance(g, DTensor):
         return _orthogonalize_dtensor(
-            g.float(),
+            g,
             zero_power_via_gram_newton_schulz,
             num_steps=num_steps,
             eps=eps,
@@ -411,14 +427,7 @@ def zero_power_via_gram_newton_schulz(
     weight_schedule = get_newton_schulz_weights(weights)
     transpose = g.size(-2) > g.size(-1)
 
-    matrix = (g.mT if transpose else g).float()
-
-    norm = matrix.norm(2, dim=(-2, -1), keepdim=True)
-    if safety_factor != 1.0:
-        norm.mul_(safety_factor)
-
-    x = torch.empty_like(matrix, dtype=dtype, memory_format=torch.contiguous_format)
-    torch.div(matrix, norm.clamp_min_(eps), out=x)
+    x = _normalize_matrix(g.mT if transpose else g, dtype, eps, safety_factor)
     if num_steps <= 0:
         return x.mT if transpose else x
 

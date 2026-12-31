@@ -647,7 +647,7 @@ def create_optimizer(
     if use_compiled_foreach and isinstance(optimizer, BaseOptimizer):
         optimizer._compile_foreach(compile_kwargs)
     elif compile:
-        optimizer.step = MethodType(  # ty: ignore[invalid-assignment]
+        optimizer.step = MethodType(
             torch.compile(optimizer.step.__func__, **{'dynamic': True, **(compile_kwargs or {})}),
             optimizer,
         )

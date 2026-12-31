@@ -233,13 +233,16 @@ def test_gram_newton_schulz_restarts(reset_steps, device):
     torch.testing.assert_close(result, expected)
 
 
-def test_gram_newton_schulz_half_precision(device):
+def test_newton_schulz_low_precision(device):
     matrix = torch.tensor([[[1e8, 0.0, 0.0], [0.0, 2e8, 0.0]], [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]], device=device)
     original = matrix.clone()
     expected = zero_power_via_newton_schulz_5(matrix, dtype=torch.float64).half()
     result = zero_power_via_gram_newton_schulz(matrix)
     torch.testing.assert_close(result, expected, rtol=1e-2, atol=1e-2)
     torch.testing.assert_close(matrix, original)
+
+    for helper in (zero_power_via_newton_schulz_5, zero_power_via_gram_newton_schulz):
+        torch.testing.assert_close(helper(matrix * 1e12), helper(matrix))
 
 
 @pytest.mark.parametrize(

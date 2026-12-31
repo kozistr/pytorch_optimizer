@@ -1,4 +1,5 @@
 import math
+from collections import defaultdict
 from itertools import chain
 
 import torch
@@ -6,6 +7,9 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, DataFormat, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.foreach import foreach_add_
+from pytorch_optimizer.optimizer.utils.matrix import qr_basis
+from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 from pytorch_optimizer.optimizer.utils.shape import merge_small_dims
 
 
@@ -27,6 +31,8 @@ class SOAP(BaseOptimizer):
         data_format: Tensor layout for dimension merging: `'channels_first'` (NCHW) or `'channels_last'` (NHWC).
         eps: Term added to the denominator to improve numerical stability.
         maximize: Maximize the objective instead of minimizing it.
+        foreach: Batch equal-shaped matrices. `None` enables batching on CUDA.
+        master_weight_bits: Set to `32` for exact FP32 accumulation on BF16 parameters.
 
     """
 
@@ -46,6 +52,8 @@ class SOAP(BaseOptimizer):
         data_format: DataFormat = 'channels_first',
         eps: float = 1e-8,
         maximize: bool = False,
+        foreach: bool | None = None,
+        master_weight_bits: int | None = None,
         **kwargs,
     ):
         self.validate_learning_rate(lr)
@@ -71,12 +79,32 @@ class SOAP(BaseOptimizer):
             'correct_bias': correct_bias,
             'normalize_gradient': normalize_gradient,
             'eps': eps,
+            'foreach': foreach,
+            'master_weight_bits': master_weight_bits,
+            'projected_momentum': True,
         }
 
         super().__init__(params, defaults)
+        for group in self.param_groups:
+            if group['master_weight_bits'] not in (None, 32):
+                raise ValueError('master_weight_bits must be None or 32')
 
     def __str__(self) -> str:
         return 'SOAP'
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        super().load_state_dict(state_dict)
+        for group in self.param_groups:
+            if group.get('projected_momentum'):
+                continue
+
+            for p in group['params']:
+                state = self.state.get(p)
+                if state:
+                    state['exp_avg'] = self.project(
+                        state['exp_avg'], state, group['merge_dims'], group['max_precondition_dim']
+                    )
+            group['projected_momentum'] = True
 
     def merge_dims(self, grad: torch.Tensor, max_precondition_dim: int) -> torch.Tensor:
         """Merge dimensions after converting channels-last tensors to channels-first."""
@@ -146,11 +174,18 @@ class SOAP(BaseOptimizer):
 
             grad = self.merge_dims(grad, max_precondition_dim)
 
-        for mat in state['Q']:
-            if len(mat) > 0:
-                grad = torch.tensordot(grad, mat, dims=[[0], [0 if project_type == 'forward' else 1]])
-            else:
-                grad = grad.permute([*list(range(1, len(grad.shape))), 0])
+        if len(state['Q']) == 2:
+            left, right = state['Q']
+            if len(left) > 0:
+                grad = (left.mT if project_type == 'forward' else left) @ grad
+            if len(right) > 0:
+                grad = grad @ (right if project_type == 'forward' else right.mT)
+        else:
+            for mat in state['Q']:
+                if len(mat) > 0:
+                    grad = torch.tensordot(grad, mat, dims=[[0], [0 if project_type == 'forward' else 1]])
+                else:
+                    grad = grad.movedim(0, -1)
 
         if merge_dims:
             grad = grad.reshape(permuted_shape).permute(0, 2, 3, 1) if do_permute else grad.reshape(original_shape)
@@ -190,26 +225,31 @@ class SOAP(BaseOptimizer):
             exp_avg_sq = self.merge_dims(exp_avg_sq, max_precondition_dim)
 
         matrices = []
+        batch = exp_avg_sq.ndim - len(state['Q'])
         for ind, (m, o) in enumerate(zip(state['GG'], state['Q'])):
             if len(m) == 0:
                 matrices.append([])
                 continue
 
-            matrix_product = m @ o
-            est_eig = (o * matrix_product).sum(dim=0)
-            sort_idx = torch.argsort(est_eig, descending=True)
-            exp_avg_sq = exp_avg_sq.index_select(ind, sort_idx)
+            dtype = torch.float64 if m.dtype == torch.float64 else torch.float32
+            matrix_product = (m @ o).to(dtype)
+            est_eig = (o * matrix_product).sum(dim=-2)
+            scale = est_eig.abs().amax(dim=-1, keepdim=True)
 
-            power_iter = matrix_product.index_select(1, sort_idx)
+            # Keep the old basis in directions where QR would otherwise depend on roundoff.
+            lift = scale * min(64 * o.size(-1) * torch.finfo(dtype).eps, 0.125)
+            matrix_product.addcmul_(o, lift.unsqueeze(-2))
+            est_eig.masked_fill_(est_eig.abs() <= lift, 0.0)
+            sort_idx = torch.argsort(est_eig, dim=-1, descending=True, stable=True)
+            power_iter = matrix_product.gather(-1, sort_idx.unsqueeze(-2).expand_as(matrix_product))
+            if batch:
+                index = sort_idx.unsqueeze(1 if ind == 1 else -1).expand_as(exp_avg_sq)
+                exp_avg_sq = exp_avg_sq.gather(ind + 1, index)
+            else:
+                exp_avg_sq = exp_avg_sq.index_select(ind, sort_idx)
 
-            # Compute QR decomposition
-            # We cast to float32 because:
-            #  - torch.linalg.qr does not have support for types like bfloat16 as of PyTorch 2.5.1
-            #  - the correctness / numerical stability of the Q orthogonality is important for the stability
-            #    of the optimizer
-            q, _ = torch.linalg.qr(power_iter.to(torch.float32))
-            q = q.to(power_iter.dtype)
-
+            q = qr_basis(power_iter).to(o.dtype)
+            q = torch.where(scale.unsqueeze(-2) == 0, o, q)
             matrices.append(q)
 
         if merge_dims:
@@ -219,6 +259,8 @@ class SOAP(BaseOptimizer):
                 exp_avg_sq = exp_avg_sq.reshape(original_shape)
 
         state['exp_avg_sq'] = exp_avg_sq
+        momentum = self.project(state['exp_avg'], state, merge_dims, max_precondition_dim, 'backward')
+        state['exp_avg'] = self.project(momentum, {'Q': matrices}, merge_dims, max_precondition_dim)
 
         return matrices
 
@@ -267,6 +309,12 @@ class SOAP(BaseOptimizer):
                     (grad.unsqueeze(1) @ grad.unsqueeze(0)).to(state['GG'][0].dtype),
                     weight=1.0 - state['shampoo_beta'],
                 )
+        elif len(state['GG']) == 2 and not merge_dims:
+            left, right = state['GG']
+            if len(left) > 0:
+                left.lerp_(grad @ grad.mT, weight=1.0 - state['shampoo_beta'])
+            if len(right) > 0:
+                right.lerp_(grad.mT @ grad, weight=1.0 - state['shampoo_beta'])
         else:
             if merge_dims:
                 grad = self.merge_dims(grad, max_precondition_dim)
@@ -288,6 +336,58 @@ class SOAP(BaseOptimizer):
 
         if step > 0 and step % state['precondition_frequency'] == 0:
             state['Q'] = self.get_orthogonal_matrix_qr(state, max_precondition_dim, merge_dims)
+
+    def _update(self, group: ParamGroup, state: dict, grad: torch.Tensor, step: int) -> torch.Tensor:
+        beta1, beta2 = group['betas']
+        merge_dims, max_dim = group['merge_dims'], group['max_precondition_dim']
+        projected = self.project(grad, state, merge_dims, max_dim)
+        exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']
+        exp_avg.lerp_(projected, weight=1.0 - beta1)
+        exp_avg_sq.lerp_(projected.square(), weight=1.0 - beta2)
+
+        update = self.project(exp_avg / exp_avg_sq.sqrt().add_(group['eps']), state, merge_dims, max_dim, 'backward')
+        if group['normalize_gradient']:
+            dims = (-2, -1) if len(state['Q']) == 2 and not merge_dims else tuple(range(update.ndim))
+            update.div_(update.square().mean(dim=dims, keepdim=True).sqrt_().add_(group['eps']))
+
+        self.update_pre_conditioner(grad, state, step, max_dim, group['precondition_1d'], merge_dims)
+        return update
+
+    def _step_batch(self, group: ParamGroup, params: list[torch.Tensor], step: int, step_size: float) -> None:
+        if len(params) == 1:
+            p = params[0]
+            state = self.state[p]
+            update = self._update(group, state, p.grad, step)
+            weight = master_weight(p, state, group)
+            weight.add_(update, alpha=-step_size)
+            self.apply_weight_decay(weight, p.grad, group['lr'], group['weight_decay'], True, False)
+            store_master_weight(p, state, weight)
+            return
+
+        states = [self.state[p] for p in params]
+        batch = {**states[0]}
+        for key in ('exp_avg', 'exp_avg_sq'):
+            batch[key] = torch.stack([state[key] for state in states])
+        for key in ('GG', 'Q'):
+            batch[key] = [
+                torch.stack([state[key][axis] for state in states]) if len(mat) > 0 else []
+                for axis, mat in enumerate(states[0][key])
+            ]
+
+        update = self._update(group, batch, torch.stack([p.grad for p in params]), step)
+        weights = [master_weight(p, state, group) for p, state in zip(params, states)]
+        foreach_add_(weights, list(update.unbind()), alpha=-step_size)
+        self.apply_weight_decay_foreach(weights, [], group['lr'], group['weight_decay'], True, False)
+        for p, state, weight in zip(params, states, weights):
+            store_master_weight(p, state, weight)
+
+        for key in ('exp_avg', 'exp_avg_sq'):
+            torch._foreach_copy_([state[key] for state in states], list(batch[key].unbind()))
+        keys = ('GG', 'Q') if step % states[0]['precondition_frequency'] == 0 else ('GG',)
+        for key in keys:
+            for axis, mat in enumerate(batch[key]):
+                if len(mat) > 0:
+                    torch._foreach_copy_([state[key][axis] for state in states], list(mat.unbind()))
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -313,60 +413,21 @@ class SOAP(BaseOptimizer):
 
                 step_size *= bias_correction2_sq / bias_correction1
 
+            use_foreach = not group['merge_dims'] and self.can_use_foreach(
+                group, group.get('foreach'), default_on_cuda=True
+            )
+            batches: dict[tuple, list[torch.Tensor]] = defaultdict(list)
             for p in group['params']:
                 if p.grad is None:
                     continue
 
-                grad = p.grad
+                self.maximize_gradient(p.grad, maximize=self.maximize)
+                if use_foreach and p.ndim == 2:
+                    batches[p.device, p.dtype, p.shape].append(p)
+                else:
+                    self._step_batch(group, [p], step, step_size)
 
-                self.maximize_gradient(grad, maximize=self.maximize)
-
-                state = self.state[p]
-
-                grad_projected = self.project(
-                    grad, state, merge_dims=group['merge_dims'], max_precondition_dim=group['max_precondition_dim']
-                )
-
-                exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']
-
-                exp_avg.lerp_(grad, weight=1.0 - beta1)
-                exp_avg_sq.lerp_(grad_projected.square(), weight=1.0 - beta2)
-
-                de_nom = exp_avg_sq.sqrt().add_(group['eps'])
-
-                exp_avg_projected = self.project(
-                    exp_avg, state, merge_dims=group['merge_dims'], max_precondition_dim=group['max_precondition_dim']
-                )
-
-                norm_grad = self.project(
-                    exp_avg_projected / de_nom,
-                    state,
-                    merge_dims=group['merge_dims'],
-                    max_precondition_dim=group['max_precondition_dim'],
-                    project_type='backward',
-                )
-
-                if group['normalize_gradient']:
-                    norm_grad.div_(torch.mean(norm_grad.square()).sqrt_().add_(group['eps']))
-
-                p.add_(norm_grad, alpha=-step_size)
-
-                self.apply_weight_decay(
-                    p,
-                    grad=grad,
-                    lr=group['lr'],
-                    weight_decay=group['weight_decay'],
-                    weight_decouple=True,
-                    fixed_decay=False,
-                )
-
-                self.update_pre_conditioner(
-                    grad,
-                    state,
-                    step=step,
-                    max_precondition_dim=group['max_precondition_dim'],
-                    merge_dims=group['merge_dims'],
-                    precondition_1d=group['precondition_1d'],
-                )
+            for params in batches.values():
+                self._step_batch(group, params, step, step_size)
 
         return loss

@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.type import Betas, Closure, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.muon.muon import Muon
 from pytorch_optimizer.optimizer.utils.matrix import DTensor, NewtonSchulzWeights, has_dtensor
+from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 
 
 class MuonClip(Muon):
@@ -140,7 +141,10 @@ class MuonClip(Muon):
                 if p.ndim == 0 or p.size(0) % logits.numel() != 0:
                     raise ValueError('the first parameter dimension must be divisible by the attention head count.')
 
-                row_scales = scales.to(device=p.device, dtype=p.dtype).repeat_interleave(p.size(0) // logits.numel())
+                state = self.state[p]
+                weight = master_weight(p, state, group)
+                row_scales = scales.to(device=p.device, dtype=weight.dtype)
+                row_scales = row_scales.repeat_interleave(p.size(0) // logits.numel())
                 row_scales = row_scales.view(-1, *([1] * (p.ndim - 1)))
                 if has_dtensor and isinstance(p, DTensor):
                     row_scales = DTensor.from_local(row_scales, device_mesh=p.device_mesh)
@@ -149,8 +153,9 @@ class MuonClip(Muon):
                         for placement, replicated in zip(p.placements, row_scales.placements)
                     ]
                     row_scales = row_scales.redistribute(placements=placements)
-                    p.to_local().mul_(row_scales.to_local())
+                    weight.to_local().mul_(row_scales.to_local())
                 else:
-                    p.mul_(row_scales)
+                    weight.mul_(row_scales)
+                store_master_weight(p, state, weight)
 
         return loss

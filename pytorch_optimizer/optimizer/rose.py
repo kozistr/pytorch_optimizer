@@ -21,7 +21,7 @@ class ROSE(BaseOptimizer):
         fixed_decay: Apply decoupled weight decay without scaling it by the learning rate.
         centralize: Subtract the mean of each gradient slice for parameters with two or more dimensions.
         stabilize: Blend local range scaling with the global mean range using coefficient of variation gating.
-        bf16_sr: Use stochastic rounding for bfloat16 parameter updates.
+        bf16_sr: Use deterministic stochastic rounding for bfloat16 parameter updates.
         compute_dtype: Data type for gradient and parameter update arithmetic.
         maximize: Maximize the objective instead of minimizing it.
         foreach: Use batched tensor operations. `None` enables them for supported parameter groups.
@@ -138,7 +138,7 @@ class ROSE(BaseOptimizer):
     def _step_per_param(self, group: ParamGroup, wd_lr: float | torch.Tensor) -> None:
         lr, weight_decay = group['lr'], group['weight_decay']
         compute_dtype = group['compute_dtype']
-        for p in group['params']:
+        for index, p in enumerate(group['params']):
             if p.grad is None:
                 continue
 
@@ -195,7 +195,7 @@ class ROSE(BaseOptimizer):
             if use_bf16_sr:
                 param = param.to(dtype=torch.float32)
 
-                copy_stochastic(p, param)
+                copy_stochastic(p, param, step=group['step'], offset=index << 32)
             elif param is not p:
                 p.copy_(param)
 
@@ -225,8 +225,9 @@ class ROSE(BaseOptimizer):
                 for batch in group_tensors_by_device_and_dtype(params, grads):
                     values = self._step_foreach(group, batch['params'], batch['grads'], wd_lr)
                     if group['bf16_sr'] and batch['params'][0].dtype == torch.bfloat16:
+                        indices = {p: index for index, p in enumerate(group['params'])}
                         for p, value in zip(batch['params'], values):
-                            copy_stochastic(p, value.float())
+                            copy_stochastic(p, value.float(), step=group['step'], offset=indices[p] << 32)
                 continue
 
             self._step_per_param(group, wd_lr)

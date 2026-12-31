@@ -24,7 +24,8 @@ from pytorch_optimizer.optimizer.utils.foreach import compile_foreach_step, fore
 class BaseOptimizer(ABC, Optimizer):
     """Shared update, validation, and state helpers for optimizers."""
 
-    state: State
+    # Some optimizers store global counters alongside per-parameter state.
+    state: State  # ty: ignore[incompatible-attribute-override]
     _supports_compiled_foreach: bool = False
     _step_foreach: Callable
 

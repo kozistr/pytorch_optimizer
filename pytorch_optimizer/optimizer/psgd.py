@@ -1,7 +1,7 @@
 import math
 from collections.abc import Callable
 from string import ascii_lowercase, ascii_uppercase
-from typing import Literal, cast
+from typing import Literal
 
 import numpy as np
 import torch
@@ -118,8 +118,11 @@ class Kron(BaseOptimizer):
                 saved_state = state_dict['state'].get(key, {})
                 if mu_dtype is not None and 'momentum_buffer' in saved_state:
                     self.state[p]['momentum_buffer'] = saved_state['momentum_buffer'].to(p.device, mu_dtype)
-                if precondition_dtype is not None and 'Q' in saved_state:
-                    self.state[p]['Q'] = [q.to(p.device, precondition_dtype) for q in saved_state['Q']]
+                if 'Q' in saved_state:
+                    state = self.state[p]
+                    if precondition_dtype is not None:
+                        state['Q'] = [q.to(p.device, precondition_dtype) for q in saved_state['Q']]
+                    state['expressions'] = get_q_expressions(state['Q'])
 
     def init_group(self, group: ParamGroup, **kwargs) -> None:
         if 'step' not in group:
@@ -132,25 +135,23 @@ class Kron(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
-        first_group = self.param_groups[0]
-        update_prob = first_group['pre_conditioner_update_probability']
-        if update_prob is None:
-            update_prob = precondition_update_prob_schedule()(first_group.get('step', 0))
-        if callable(update_prob):
-            update_prob = cast(torch.Tensor, update_prob(first_group.get('step', 0)))
-
-        update_counter = first_group.get('update_counter', 0) + 1
-        do_update: bool = bool(update_prob > 0 and update_counter >= 1 / update_prob)
-        first_group['update_counter'] = 0 if do_update else update_counter
-
-        balance: bool = np.random.random() < self.balance_prob and do_update
-
         for group in self.param_groups:
-            if 'step' in group:
-                group['step'] += 1
-            else:
-                group['step'] = 1
+            self.init_group(group)
+            update_prob = group['pre_conditioner_update_probability']
+            if update_prob is None:
+                update_prob = precondition_update_prob_schedule()
+            if callable(update_prob):
+                update_prob = update_prob(group['step'])
 
+            # Older checkpoints count elapsed steps instead of accumulated probability.
+            elapsed = group.pop('update_counter', 0)
+            progress = group.get('update_progress', 0.0) + (elapsed + 1) * float(update_prob)
+            updates = math.floor(progress + 1e-12)
+            group['update_progress'] = max(0.0, progress - updates)
+            do_update = updates > 0
+            balance = np.random.random() < self.balance_prob and do_update
+
+            group['step'] += 1
             bias_correction1: float = self.debias(group['momentum'], group['step'])
 
             mu_dtype, precondition_dtype = group['mu_dtype'], group['precondition_dtype']
@@ -209,7 +210,7 @@ class Kron(BaseOptimizer):
                         self.eps,
                     )
 
-                precondition_grad = get_precondition_grad(state['Q'], state['expressions'], de_biased_momentum).to(
+                precondition_grad = apply_factors(de_biased_momentum, state['Q'], squared=True).to(
                     dtype=p.dtype, non_blocking=True
                 )
 
@@ -230,23 +231,13 @@ def initialize_q_expressions(
     min_ndim_triangular: int,
     memory_save_mode: MEMORY_SAVE_MODE_TYPE | None,
     dtype: torch.dtype | None = None,
-) -> tuple[list[torch.Tensor], tuple[str, list[str], str]]:
-    """Initialize Kronecker preconditioner factors and reusable einsum expressions.
-
-    For a scalar or tensor t, we initialize its preconditioner Q and reusable einsum expressions for updating Q and
-    preconditioning gradient.
-    """
-    letters: str = ascii_lowercase + ascii_uppercase
-
+) -> tuple[list[torch.Tensor], list[str]]:
+    """Initialize Kronecker factors and the two-input contractions for their updates."""
     t_dtype: torch.dtype = dtype if dtype is not None else t.dtype
     shape = t.shape
     if len(shape) == 0:
-        qs: list[torch.Tensor] = [scale * torch.ones_like(t, dtype=t_dtype)]
-        expressions_a: str = ',->'
-        expression_gr: list[str] = [',->']
-        expression_r: str = ',,->'
-
-        return qs, (expressions_a, expression_gr, expression_r)
+        qs = [scale * torch.ones_like(t, dtype=t_dtype)]
+        return qs, get_q_expressions(qs)
 
     if len(shape) > 13:
         raise ValueError(f'got tensor with dim {len(t.shape)}. Einstein runs out of letters!')
@@ -271,46 +262,31 @@ def initialize_q_expressions(
             'it must be one of [None, `one_diag`, `smart_one_diag`, `all_diag`]'
         )
 
-    qs: list[torch.Tensor] = []
-    expr_gr = []
-    piece_1a, piece_2a, piece_3a = [], '', ''
-    piece_1p, piece_2p, piece_3p, piece_4p = [], [], '', ''
-    for i, (size, dim_d) in enumerate(zip(shape, dim_diag)):
+    qs = []
+    for size, dim_d in zip(shape, dim_diag):
         if size == 1 or size > max_size or len(shape) < min_ndim_triangular or dim_d:
             qs.append(scale * torch.ones(size, dtype=t_dtype, device=t.device))
-
-            piece_1a.append(letters[i])
-            piece_2a += letters[i]
-            piece_3a += letters[i]
-
-            piece1: str = ''.join([(letters[i + 13] if j == i else letters[j]) for j in range(len(shape))])
-            expr_gr.append(f'{piece1},{piece1}->{letters[i + 13]}')
-
-            piece_1p.append(letters[i + 13])
-            piece_2p.append(letters[i + 13])
-            piece_3p += letters[i + 13]
-            piece_4p += letters[i + 13]
         else:
             qs.append(scale * torch.eye(size, dtype=t_dtype, device=t.device))
 
-            piece_1a.append(letters[i] + letters[i + 13])
-            piece_2a += letters[i + 13]
-            piece_3a += letters[i]
+    return qs, get_q_expressions(qs)
 
-            piece1: str = ''.join([(letters[i + 13] if j == i else letters[j]) for j in range(len(shape))])
-            piece2: str = ''.join([(letters[i + 26] if j == i else letters[j]) for j in range(len(shape))])
-            expr_gr.append(f'{piece1},{piece2}->{letters[i + 13]}{letters[i + 26]}')
 
-            a, b, c = letters[i], letters[i + 13], letters[i + 26]
-            piece_1p.append(a + b)
-            piece_2p.append(a + c)
-            piece_3p += c
-            piece_4p += b
+def get_q_expressions(qs: list[torch.Tensor]) -> list[str]:
+    """Derive the factor contractions from the current factors, including after checkpoint restore."""
+    if qs[0].ndim == 0:
+        return [',->']
 
-    expr_a: str = ','.join(piece_1a) + f',{piece_2a}->{piece_3a}'
-    expr_r: str = ','.join(piece_1p) + ',' + ','.join(piece_2p) + f',{piece_3p}->{piece_4p}'
+    axes = ascii_lowercase[:len(qs)]
+    expressions = []
+    for i, q in enumerate(qs):
+        if q.ndim == 1:
+            expressions.append(f'{axes},{axes}->{axes[i]}')
+        else:
+            other = axes[:i] + ascii_uppercase[i] + axes[i + 1:]
+            expressions.append(f'{axes},{other}->{axes[i]}{ascii_uppercase[i]}')
 
-    return qs, (expr_a, expr_gr, expr_r)
+    return expressions
 
 
 def balance_q(q_in: list[torch.Tensor]) -> None:
@@ -331,14 +307,29 @@ def solve_triangular_right(x: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
     return out.to(dtype=orig_dtype, non_blocking=True)
 
 
-def get_a_and_conj_b(
-    expr_a: str,
-    g: torch.Tensor,
-    qs: list[torch.Tensor],
-    v: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
+def apply_factors(g: torch.Tensor, qs: list[torch.Tensor], *, squared: bool) -> torch.Tensor:
+    """Apply Q or QᵀQ along each axis without materializing the Kronecker product."""
+    for axis, q in enumerate(qs):
+        if q.ndim < 2:
+            shape = [1] * axis + list(q.shape) + [1] * (g.ndim - axis - 1)
+            g = g * (q.square() if squared else q).reshape(shape)
+            continue
+
+        x = g.movedim(axis, -1)
+        if squared and q.numel() < g.numel():
+            x = x @ (q.mT @ q)
+        else:
+            x = x @ q.mT
+            if squared:
+                x = x @ q
+        g = x.movedim(-1, axis)
+
+    return g
+
+
+def get_a_and_conj_b(g: torch.Tensor, qs: list[torch.Tensor], v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute transformed gradient and noise terms for preconditioner updates."""
-    a = torch.einsum(expr_a, *qs, g)
+    a = apply_factors(g, qs, squared=False)
 
     order: int = g.dim()
     p = list(range(order))
@@ -364,18 +355,15 @@ def get_q_terms(expr_gs: list[str], a: torch.Tensor, conj_b: torch.Tensor) -> li
 
 def update_precondition(
     qs: list[torch.Tensor],
-    expressions: tuple[str, list[str], str],
+    expressions: list[str],
     v: torch.Tensor,
     g: torch.Tensor,
     step: int,
     eps: float,
 ) -> None:
     """Update Kronecker preconditioner factors from a noise gradient pair."""
-    expr_a, expr_gs, _ = expressions
-
-    a, conj_b = get_a_and_conj_b(expr_a, g, qs, v)
-
-    q_terms: list[tuple[torch.Tensor, torch.Tensor]] = get_q_terms(expr_gs, a, conj_b)
+    a, conj_b = get_a_and_conj_b(g, qs, v)
+    q_terms = get_q_terms(expressions, a, conj_b)
 
     for q, (term1, term2) in zip(qs, q_terms):
         tmp = term1 - term2
@@ -390,8 +378,3 @@ def update_precondition(
             tmp @= q
 
         q.sub_(tmp)
-
-
-def get_precondition_grad(qs: list[torch.Tensor], expressions: list[str], g: torch.Tensor) -> torch.Tensor:
-    """Apply Kronecker preconditioner factors to a gradient."""
-    return torch.einsum(expressions[-1], *[x.conj() for x in qs], *qs, g)

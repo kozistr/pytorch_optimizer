@@ -126,7 +126,8 @@ class TestFlashAdamw:
         updated = {name: tensor.add(0.01) for name, tensor in fp32_state.items()}
         optimizer.set_fp32_model_state_dict(model, updated)
 
-        torch.testing.assert_close(optimizer.get_fp32_model_state_dict(model), updated, atol=1e-2, rtol=1e-5)
+        tolerance = 0.0 if master_weight_bits == 32 else 1e-2
+        torch.testing.assert_close(optimizer.get_fp32_model_state_dict(model), updated, atol=tolerance, rtol=0.0)
 
     def test_flash_adamw_fresh_fp32_model_state_dict(self):
         model = TrainingModel(dtype=torch.bfloat16)
@@ -137,17 +138,30 @@ class TestFlashAdamw:
             lr=1e-2,
             weight_decay=0.0,
             quantize=False,
-            master_weight_bits=24,
+            master_weight_bits=32,
         )
 
         initial = optimizer.get_fp32_model_state_dict(model)
         assert all(tensor.dtype == torch.float32 for tensor in initial.values())
 
         optimizer.set_fp32_model_state_dict(model, {'missing.weight': torch.ones(1)})
-        updated = {name: tensor.add(0.01) for name, tensor in initial.items()}
-
+        below_one = 1.0 - torch.finfo(torch.float32).eps / 2
+        updated = {name: torch.full_like(tensor, below_one) for name, tensor in initial.items()}
         optimizer.set_fp32_model_state_dict(model, updated)
-        assert all('error_bits' in state for state in optimizer.state.values())
+        for param in model.parameters():
+            param.grad = torch.zeros_like(param)
+        optimizer.step()
+        optimizer.load_state_dict(optimizer.state_dict())
+        torch.testing.assert_close(optimizer.get_fp32_model_state_dict(model), updated, atol=0, rtol=0)
+
+        legacy = optimizer.state_dict()
+        state = legacy['state'][0]
+        state.pop('error_bits_version')
+        state['error_bits'] = compute_ecc_bits(updated['fc1.weight'], model.fc1.weight, 4)
+        expected = reconstruct_fp32_param(model.fc1.weight, state['error_bits'])
+        optimizer.load_state_dict(legacy)
+        optimizer.step()
+        torch.testing.assert_close(optimizer.get_fp32_model_state_dict(model)['fc1.weight'], expected, atol=0, rtol=0)
 
     def test_flash_adamw_ecc_helpers(self):
         fp32_param = torch.tensor([1.01, -2.02], dtype=torch.float32)
