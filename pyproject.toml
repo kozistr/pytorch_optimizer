@@ -57,9 +57,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    'ruff==0.16.10',
-    'ty==0.0.84',
-    'pytest==9.1.1',
+    'ruff==0.17.8',
+    'ty==1.5.0',
+    'pytest==9.2.0',
     'pytest-cov==7.1.0',
 ]
 
@@ -151,9 +151,25 @@ allowed-unresolved-imports = [
 
 [tool.ty.rules]
 invalid-argument-type = "ignore"
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
 no-matching-overload = "ignore"
-invalid-method-override = "ignore"
+incompatible-method-override = "ignore"
+lost-keyword-for-regular-parameter = "ignore"
+
+# These wrappers expose the inner optimizer's live groups and state as read-only properties.
+[[tool.ty.overrides]]
+include = [
+    "pytorch_optimizer/optimizer/lookahead.py",
+    "pytorch_optimizer/optimizer/magma.py",
+    "pytorch_optimizer/optimizer/orthograd.py",
+    "pytorch_optimizer/optimizer/pcgrad.py",
+    "pytorch_optimizer/optimizer/schedulefree.py",
+    "pytorch_optimizer/optimizer/trac.py",
+]
+
+[tool.ty.overrides.rules]
+incompatible-property-override = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = "tests"

@@ -47,7 +47,7 @@ class CosineAnnealingWarmupRestarts(LRScheduler):
         self.last_epoch = last_epoch
 
         self.cycle: int = 0
-        self.base_lrs: list[float] = []
+        self.base_lrs: list[float] = []  # ty: ignore[incompatible-attribute-override]
 
         super().__init__(optimizer, last_epoch)
 

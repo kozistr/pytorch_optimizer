@@ -384,7 +384,7 @@ class GSAM(BaseOptimizer):  # pragma: no cover
 
     def maybe_no_sync(self):
         if is_initialized() and hasattr(self.model, 'no_sync'):
-            return self.model.no_sync()  # ty: ignore[call-non-callable]
+            return self.model.no_sync()  # ty: ignore[not-callable]
         return ExitStack()
 
     @torch.no_grad()
