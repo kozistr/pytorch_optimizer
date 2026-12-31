@@ -9,6 +9,7 @@ from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, DataFormat, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_
 from pytorch_optimizer.optimizer.utils.matrix import qr_basis
+from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 from pytorch_optimizer.optimizer.utils.shape import merge_small_dims
 
 
@@ -31,6 +32,7 @@ class SOAP(BaseOptimizer):
         eps: Term added to the denominator to improve numerical stability.
         maximize: Maximize the objective instead of minimizing it.
         foreach: Batch equal-shaped matrices. `None` enables batching on CUDA.
+        master_weight_bits: Set to `32` for exact FP32 accumulation on BF16 parameters.
 
     """
 
@@ -51,6 +53,7 @@ class SOAP(BaseOptimizer):
         eps: float = 1e-8,
         maximize: bool = False,
         foreach: bool | None = None,
+        master_weight_bits: int | None = None,
         **kwargs,
     ):
         self.validate_learning_rate(lr)
@@ -77,10 +80,14 @@ class SOAP(BaseOptimizer):
             'normalize_gradient': normalize_gradient,
             'eps': eps,
             'foreach': foreach,
+            'master_weight_bits': master_weight_bits,
             'projected_momentum': True,
         }
 
         super().__init__(params, defaults)
+        for group in self.param_groups:
+            if group['master_weight_bits'] not in (None, 32):
+                raise ValueError('master_weight_bits must be None or 32')
 
     def __str__(self) -> str:
         return 'SOAP'
@@ -345,8 +352,10 @@ class SOAP(BaseOptimizer):
             p = params[0]
             state = self.state[p]
             update = self._update(group, state, p.grad, step)
-            p.add_(update, alpha=-step_size)
-            self.apply_weight_decay(p, p.grad, group['lr'], group['weight_decay'], True, False)
+            weight = master_weight(p, state, group)
+            weight.add_(update, alpha=-step_size)
+            self.apply_weight_decay(weight, p.grad, group['lr'], group['weight_decay'], True, False)
+            store_master_weight(p, state, weight)
             return
 
         states = [self.state[p] for p in params]
@@ -360,8 +369,11 @@ class SOAP(BaseOptimizer):
             ]
 
         update = self._update(group, batch, torch.stack([p.grad for p in params]), step)
-        foreach_add_(params, list(update.unbind()), alpha=-step_size)
-        self.apply_weight_decay_foreach(params, [], group['lr'], group['weight_decay'], True, False)
+        weights = [master_weight(p, state, group) for p, state in zip(params, states)]
+        foreach_add_(weights, list(update.unbind()), alpha=-step_size)
+        self.apply_weight_decay_foreach(weights, [], group['lr'], group['weight_decay'], True, False)
+        for p, state, weight in zip(params, states, weights):
+            store_master_weight(p, state, weight)
 
         for key in ('exp_avg', 'exp_avg_sq'):
             torch._foreach_copy_([state[key] for state in states], list(batch[key].unbind()))

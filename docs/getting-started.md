@@ -128,6 +128,16 @@ optimizer = create_optimizer(model, 'adamw', lr=1e-3, fused=True)
 Check the optimizer and PyTorch version for supported devices and dtypes.
 Compilation alone does not require a `fused` argument. Benchmark after compilation warmup to compare performance.
 
+## Accumulate BF16 weight updates in FP32
+
+Set `master_weight_bits=32` with FlashAdamW, Muon, or SOAP to retain small updates between BF16 rounding steps.
+Save the optimizer state alongside the model to resume with the same FP32 weights.
+
+```python
+model = model.to(dtype=torch.bfloat16)
+optimizer = create_optimizer(model, 'soap', lr=1e-3, master_weight_bits=32, foreach=True)
+```
+
 ## Train Muon with FSDP2
 
 FSDP2 splits model parameters, gradients, and optimizer states across GPUs to save memory.

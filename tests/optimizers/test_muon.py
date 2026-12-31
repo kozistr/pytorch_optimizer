@@ -3,6 +3,7 @@ import torch
 
 from pytorch_optimizer.optimizer import load_optimizer
 from pytorch_optimizer.optimizer.muon import get_adjusted_lr
+from pytorch_optimizer.optimizer.utils import copy_stochastic
 from pytorch_optimizer.optimizer.utils.matrix import zero_power_via_newton_schulz_5
 from tests.fixtures import make_parameter
 from tests.utils import build_optimizer
@@ -21,6 +22,28 @@ def _check_sharded_muon(_rank):
         ('adamuon', True, 'newton_schulz'),
     ):
         _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method)
+
+    param = make_parameter((3, 2), dtype=torch.bfloat16, grad=1.0)
+    shard = dtensor.distribute_tensor(param.detach().clone(), mesh, [dtensor.Shard(0)]).requires_grad_()
+    shard.grad = dtensor.distribute_tensor(param.grad, mesh, shard.placements)
+    options = {'use_muon': True, 'master_weight_bits': 32, 'foreach': True}
+    optimizer = build_optimizer('muon', [shard], **options)
+    reference = build_optimizer('muon', [param], **options)
+    for _ in range(2):
+        optimizer.step()
+        reference.step()
+
+    torch.testing.assert_close(shard.full_tensor(), param)
+    correction = optimizer.state[shard]['error_bits'].full_tensor().view(torch.int16).squeeze(-1)
+    torch.testing.assert_close(correction, reference.state[param]['error_bits'])
+
+    source = torch.full((3, 5), 1.00390625)
+    expected = torch.empty_like(source, dtype=torch.bfloat16)
+    copy_stochastic(expected, source, step=42)
+    sharded = dtensor.distribute_tensor(source, mesh, [dtensor.Shard(1)])
+    rounded = torch.empty_like(sharded, dtype=torch.bfloat16)
+    copy_stochastic(rounded, sharded, step=42)
+    torch.testing.assert_close(rounded.full_tensor(), expected, atol=0, rtol=0)
 
 
 def _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method):
@@ -67,6 +90,27 @@ def _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method):
 
 
 class TestMuon:
+    @pytest.mark.parametrize('foreach', [False, True])
+    def test_bf16_master_weight(self, foreach, device):
+        p = make_parameter((2, 2), dtype=torch.bfloat16, device=device, grad=1.0)
+        with torch.no_grad():
+            p.fill_(1.0)
+        options = {'use_muon': True, 'lr': 0.001, 'foreach': foreach, 'weight_decay': 0.0}
+        optimizer = build_optimizer('muon', [p], master_weight_bits=32, **options)
+        ref = make_parameter((2, 2), device=device, grad=1.0)
+        with torch.no_grad():
+            ref.fill_(1.0)
+        reference = build_optimizer('muon', [ref], **options)
+        for _ in range(3):
+            ref.grad = torch.eye(2, device=device)
+            p.grad = ref.grad.bfloat16()
+            optimizer.step()
+            reference.step()
+
+        torch.testing.assert_close(p, ref.bfloat16(), atol=0, rtol=0)
+        with pytest.raises(ValueError, match='master_weight_bits'):
+            build_optimizer('muon', [p], use_muon=True, master_weight_bits=24)
+
     @pytest.mark.parametrize(
         ('shape', 'keller_factor', 'moonlight_factor'),
         [

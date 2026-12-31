@@ -46,6 +46,21 @@ class TestSoap:
         optimizer.step()
         torch.testing.assert_close(optimizer.state[p]['Q'], initial)
 
+    def test_bf16_master_weights(self):
+        params = [make_parameter((2, 2), dtype=torch.bfloat16) for _ in range(2)]
+        with pytest.raises(ValueError, match='master_weight_bits'):
+            build_optimizer('soap', params, master_weight_bits=24)
+
+        optimizer = build_optimizer('soap', params, master_weight_bits=32, foreach=True, lr=1e-3, weight_decay=0.0)
+        with torch.no_grad():
+            for p in params:
+                p.fill_(1.0)
+                p.grad = torch.eye(2, dtype=p.dtype)
+        for _ in range(3):
+            optimizer.step()
+        expected = (1.0 - 0.002 * torch.eye(2)).bfloat16()
+        torch.testing.assert_close(params, [expected, expected], atol=0, rtol=0)
+
     @pytest.mark.parametrize(
         'params',
         [

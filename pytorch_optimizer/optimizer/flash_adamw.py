@@ -11,6 +11,7 @@ from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_addcdiv_,
     group_tensors_by_device_and_dtype,
 )
+from pytorch_optimizer.optimizer.utils.precision import bf16_correction, get_bf16_master, set_bf16_master
 
 GROUP_SIZE: int = 32
 VALID_MASTER_WEIGHT_BITS: tuple[int | None, ...] = (None, 24, 32)
@@ -191,7 +192,7 @@ class FlashAdamW(BaseOptimizer):
         quantize: Store Adam moments as grouped 8-bit values plus fp16 scales.
         compress_state_dict: Save quantized states in checkpoints when `quantize` is enabled.
         master_weight_bits: Effective master weight precision for bf16/fp16 parameters. Supports `None`, `24`, and
-            `32`.
+            `32`. For BF16, `32` preserves the exact FP32 master weight.
         check_numerics: Raise if low precision parameter updates are unlikely to alter the master weight.
         fused: Placeholder for FlashOptim's Triton fused path. Currently unsupported in this portable backend.
         maximize: Maximize the objective instead of minimizing it.
@@ -315,17 +316,34 @@ class FlashAdamW(BaseOptimizer):
                 store_state(state, 'exp_avg', torch.zeros_like(p, dtype=torch.float32), group['quantize'], p.dtype)
                 store_state(state, 'exp_avg_sq', torch.zeros_like(p, dtype=torch.float32), group['quantize'], p.dtype)
 
-            error_bytes = group['master_byte_width'] - DTYPE_WIDTHS[p.dtype]
-            if error_bytes > 0 and 'error_bits' not in state:
-                error_dtype = torch.int8 if error_bytes == 1 else torch.int16
-                state['error_bits'] = torch.zeros_like(p, dtype=error_dtype)
+            self._init_error_bits(p, state, group['master_byte_width'])
+
+    @staticmethod
+    def _init_error_bits(p: torch.Tensor, state: dict, master_byte_width: int) -> None:
+        error_bytes = master_byte_width - DTYPE_WIDTHS[p.dtype]
+        if error_bytes <= 0 or 'error_bits' in state:
+            return
+
+        if p.dtype == torch.bfloat16 and error_bytes == 2:
+            state['error_bits'] = bf16_correction(p)
+            state['error_bits_version'] = 2
+        else:
+            error_dtype = torch.int8 if error_bytes == 1 else torch.int16
+            state['error_bits'] = torch.zeros_like(p, dtype=error_dtype)
 
     @staticmethod
     def get_param_fp32(p: torch.Tensor, state: dict[str, Any]) -> torch.Tensor:
+        if state.get('error_bits_version') == 2:
+            return get_bf16_master(p, state['error_bits'])
         return reconstruct_fp32_param(p, state['error_bits']) if 'error_bits' in state else p.to(torch.float32)
 
     @staticmethod
     def set_param_fp32(p: torch.Tensor, state: dict[str, Any], value: torch.Tensor, master_byte_width: int) -> None:
+        if p.dtype == torch.bfloat16 and master_byte_width == 4:
+            set_bf16_master(p, state['error_bits'], value)
+            state['error_bits_version'] = 2
+            return
+
         p.copy_(value.to(p.dtype))
         if 'error_bits' in state:
             state['error_bits'].copy_(compute_ecc_bits(value, p, master_byte_width))
@@ -512,7 +530,7 @@ class FlashAdamW(BaseOptimizer):
             for name, param in model.named_parameters()
         }
 
-    @torch.inference_mode()
+    @torch.no_grad()
     def set_fp32_model_state_dict(self, model: nn.Module, state_dict: dict[str, torch.Tensor]) -> None:
         for name, param in model.named_parameters():
             if name not in state_dict:
@@ -525,9 +543,5 @@ class FlashAdamW(BaseOptimizer):
                 for group in self.param_groups
                 if any(param is grouped_param for grouped_param in group['params'])
             )
-            error_bytes = master_byte_width - DTYPE_WIDTHS[param.dtype]
-            if error_bytes > 0 and 'error_bits' not in state:
-                error_dtype = torch.int8 if error_bytes == 1 else torch.int16
-                state['error_bits'] = torch.zeros_like(param, dtype=error_dtype)
-
+            self._init_error_bits(param, state, master_byte_width)
             self.set_param_fp32(param, state, state_dict[name].to(torch.float32), master_byte_width)

@@ -126,7 +126,29 @@ class TestFlashAdamw:
         updated = {name: tensor.add(0.01) for name, tensor in fp32_state.items()}
         optimizer.set_fp32_model_state_dict(model, updated)
 
-        torch.testing.assert_close(optimizer.get_fp32_model_state_dict(model), updated, atol=1e-2, rtol=1e-5)
+        tolerance = 0.0 if master_weight_bits == 32 else 1e-2
+        torch.testing.assert_close(optimizer.get_fp32_model_state_dict(model), updated, atol=tolerance, rtol=0.0)
+
+    def test_bf16_master_checkpoint(self):
+        model = nn.Linear(4, 1, bias=False, dtype=torch.bfloat16)
+        param = model.weight
+        param.grad = torch.zeros_like(param)
+        optimizer = build_optimizer('flashadamw', [param], master_weight_bits=32, weight_decay=0.0)
+        values = torch.tensor([[-0.0, 1.00390625, -1.0000001192092896, 0.99999994]])
+        optimizer.set_fp32_model_state_dict(model, {'weight': values})
+        optimizer.step()
+        optimizer.load_state_dict(optimizer.state_dict())
+        restored = optimizer.get_fp32_model_state_dict(model)['weight']
+        torch.testing.assert_close(restored.view(torch.int32), values.view(torch.int32))
+
+        legacy = optimizer.state_dict()
+        state = legacy['state'][0]
+        state.pop('error_bits_version')
+        state['error_bits'] = compute_ecc_bits(values, param, 4)
+        expected = reconstruct_fp32_param(param, state['error_bits'])
+        optimizer.load_state_dict(legacy)
+        optimizer.step()
+        torch.testing.assert_close(optimizer.get_fp32_model_state_dict(model)['weight'], expected, atol=0, rtol=0)
 
     def test_flash_adamw_fresh_fp32_model_state_dict(self):
         model = TrainingModel(dtype=torch.bfloat16)

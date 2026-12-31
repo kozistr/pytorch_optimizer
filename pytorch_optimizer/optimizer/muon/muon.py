@@ -7,6 +7,7 @@ from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGr
 from pytorch_optimizer.base.type import Betas, Closure, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.muon.base import MuonBase, get_adjusted_lr
 from pytorch_optimizer.optimizer.utils.matrix import NewtonSchulzWeights, get_newton_schulz_weights
+from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 
 
 class Muon(MuonBase):
@@ -35,6 +36,7 @@ class Muon(MuonBase):
         adamw_eps: Numerical stability constant for the AdamW groups.
         maximize: Maximize the objective instead of minimizing it.
         foreach: Batch tensor updates and compatible matrix shapes. `False` disables batching; `None` enables it.
+        master_weight_bits: Set to `32` for exact FP32 accumulation on BF16 parameters.
 
     Examples:
         ```python
@@ -81,6 +83,7 @@ class Muon(MuonBase):
         foreach: bool | None = None,
         ns_method: Literal['newton_schulz', 'gram_newton_schulz'] = 'newton_schulz',
         ns_reset_steps: tuple[int, ...] = (2,),
+        master_weight_bits: int | None = None,
         **kwargs,
     ):
         self.validate_learning_rate(lr)
@@ -121,7 +124,10 @@ class Muon(MuonBase):
 
             group['weight_decouple'] = group.get('weight_decouple', weight_decouple)
 
-        super().__init__(params, {'foreach': foreach, **kwargs})
+        super().__init__(params, {'foreach': foreach, 'master_weight_bits': master_weight_bits, **kwargs})
+        for group in self.param_groups:
+            if group['master_weight_bits'] not in (None, 32):
+                raise ValueError('master_weight_bits must be None or 32')
 
     def __str__(self) -> str:
         return 'Muon'
@@ -143,7 +149,7 @@ class Muon(MuonBase):
 
             state = self.state[p]
 
-            if len(state) == 0:
+            if 'momentum_buffer' not in state and 'exp_avg' not in state:
                 if group['use_muon']:
                     state['momentum_buffer'] = torch.zeros_like(p)
                 else:
@@ -185,9 +191,10 @@ class Muon(MuonBase):
                 self.maximize_gradient(grad, maximize=self.maximize)
 
                 state = self.state[p]
+                weight = master_weight(p, state, group)
 
                 self.apply_weight_decay(
-                    p,
+                    weight,
                     grad=grad,
                     lr=group['lr'],
                     weight_decay=group['weight_decay'],
@@ -204,7 +211,7 @@ class Muon(MuonBase):
 
                     lr = get_adjusted_lr(group['lr'], p.size(), use_adjusted_lr=group['use_adjusted_lr'])
 
-                    p.add_(update.reshape(p.shape), alpha=-lr)
+                    weight.add_(update.reshape(p.shape), alpha=-lr)
                 else:
                     exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']
 
@@ -218,6 +225,8 @@ class Muon(MuonBase):
 
                     de_nom = exp_avg_sq.sqrt().div_(bias_correction2_sq).add_(group['eps'])
 
-                    p.addcdiv_(exp_avg, de_nom, value=-group['lr'] / bias_correction1)
+                    weight.addcdiv_(exp_avg, de_nom, value=-group['lr'] / bias_correction1)
+
+                store_master_weight(p, state, weight)
 
         return loss

@@ -7,6 +7,7 @@ from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGr
 from pytorch_optimizer.base.type import Betas, Closure, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.muon.muon import Muon
 from pytorch_optimizer.optimizer.utils.matrix import NewtonSchulzWeights
+from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 
 
 class DistributedMuon(Muon):  # pragma: no cover
@@ -168,8 +169,9 @@ class DistributedMuon(Muon):  # pragma: no cover
                         if len(state) == 0:
                             state['momentum_buffer'] = torch.zeros_like(p)
 
+                        weight = master_weight(p, state, group)
                         self.apply_weight_decay(
-                            p,
+                            weight,
                             grad=grad,
                             lr=group['lr'],
                             weight_decay=group['weight_decay'],
@@ -179,17 +181,20 @@ class DistributedMuon(Muon):  # pragma: no cover
 
                         buf = state['momentum_buffer']
                         update = self._momentum_updates(group, [grad], [buf])[0]
-                        self._apply_muon_updates(group, [p], [grad], [update])
+                        self._apply_muon_updates(group, [weight], [grad], [update])
+                        store_master_weight(p, state, weight)
 
                     all_gather(padded_params[i:i + self.world_size], padded_params[i + self.rank])  # fmt: skip
             else:
                 for p in group['params']:
                     grad = p.grad
+                    state = self.state[p]
+                    weight = master_weight(p, state, group)
 
                     self.maximize_gradient(grad, maximize=self.maximize)
 
                     self.apply_weight_decay(
-                        p,
+                        weight,
                         grad=grad,
                         lr=group['lr'],
                         weight_decay=group['weight_decay'],
@@ -197,7 +202,6 @@ class DistributedMuon(Muon):  # pragma: no cover
                         fixed_decay=False,
                     )
 
-                    state = self.state[p]
                     exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']
 
                     beta1, beta2 = group['betas']
@@ -210,6 +214,7 @@ class DistributedMuon(Muon):  # pragma: no cover
 
                     de_nom = exp_avg_sq.sqrt().div_(bias_correction2_sq).add_(group['eps'])
 
-                    p.addcdiv_(exp_avg, de_nom, value=-group['lr'] / bias_correction1)
+                    weight.addcdiv_(exp_avg, de_nom, value=-group['lr'] / bias_correction1)
+                    store_master_weight(p, state, weight)
 
         return loss
