@@ -166,6 +166,15 @@ def test_zero_power_via_newton_schulz_5():
         zero_power_via_gram_newton_schulz(x[0])
 
 
+def test_newton_schulz_large_norm(device):
+    matrix = torch.tensor([[1.0, -2.0, 3.0], [0.0, 1.0, 1.0]], device=device)
+    batch = torch.stack([matrix, matrix * 1e20, torch.zeros_like(matrix)])
+    for helper in (zero_power_via_newton_schulz_5, zero_power_via_gram_newton_schulz):
+        result = helper(batch)
+        torch.testing.assert_close(result[1], result[0])
+        torch.testing.assert_close(result[2], torch.zeros_like(result[2]))
+
+
 def _check_dtensor_newton_schulz(_rank):
     dtensor = pytest.importorskip('torch.distributed.tensor')
     mesh = torch.distributed.device_mesh.init_device_mesh('cpu', (1, 2))
