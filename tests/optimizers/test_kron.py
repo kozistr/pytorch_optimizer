@@ -30,6 +30,27 @@ def test_kron_optimizer(probability):
         assert torch.count_nonzero(param) == param.numel()
 
 
+def test_group_update_schedule():
+    params = [make_parameter((1,), grad=2.0) for _ in range(2)]
+    groups = [
+        {'params': [p], 'pre_conditioner_update_probability': prob} for p, prob in zip(params, (0.0, 0.4))
+    ]
+    optimizer = build_optimizer('kron', groups, balance_prob=0.0)
+    previous = torch.ones_like(params[1])
+
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(42)
+        for step in range(1, 6):
+            optimizer.step()
+            frozen, active = [optimizer.state[p]['Q'][0] for p in params]
+            torch.testing.assert_close(frozen, torch.ones_like(frozen))
+            assert (not active.equal(previous)) == (step in (3, 5))
+            previous = active.clone()
+
+            if step == 2:
+                optimizer.load_state_dict(optimizer.state_dict())
+
+
 class TestPSGDUtils:
     def test_rectangular_factors(self, device):
         grad = torch.arange(1.0, 7.0, device=device).reshape(2, 3)

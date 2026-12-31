@@ -1,7 +1,7 @@
 import math
 from collections.abc import Callable
 from string import ascii_lowercase, ascii_uppercase
-from typing import Literal, cast
+from typing import Literal
 
 import numpy as np
 import torch
@@ -135,25 +135,23 @@ class Kron(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
-        first_group = self.param_groups[0]
-        update_prob = first_group['pre_conditioner_update_probability']
-        if update_prob is None:
-            update_prob = precondition_update_prob_schedule()(first_group.get('step', 0))
-        if callable(update_prob):
-            update_prob = cast(torch.Tensor, update_prob(first_group.get('step', 0)))
-
-        update_counter = first_group.get('update_counter', 0) + 1
-        do_update: bool = bool(update_prob > 0 and update_counter >= 1 / update_prob)
-        first_group['update_counter'] = 0 if do_update else update_counter
-
-        balance: bool = np.random.random() < self.balance_prob and do_update
-
         for group in self.param_groups:
-            if 'step' in group:
-                group['step'] += 1
-            else:
-                group['step'] = 1
+            self.init_group(group)
+            update_prob = group['pre_conditioner_update_probability']
+            if update_prob is None:
+                update_prob = precondition_update_prob_schedule()
+            if callable(update_prob):
+                update_prob = update_prob(group['step'])
 
+            # Older checkpoints count elapsed steps instead of accumulated probability.
+            elapsed = group.pop('update_counter', 0)
+            progress = group.get('update_progress', 0.0) + (elapsed + 1) * float(update_prob)
+            updates = math.floor(progress + 1e-12)
+            group['update_progress'] = max(0.0, progress - updates)
+            do_update = updates > 0
+            balance = np.random.random() < self.balance_prob and do_update
+
+            group['step'] += 1
             bias_correction1: float = self.debias(group['momentum'], group['step'])
 
             mu_dtype, precondition_dtype = group['mu_dtype'], group['precondition_dtype']
