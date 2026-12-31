@@ -126,6 +126,9 @@ class TestDiceAndJaccard:
         dice_score = soft_dice_score(y_pred, y_true, dims=(1, 2)).mean()
         assert float(dice_score) == pytest.approx(0.666666, abs=1e-6)
 
+        mask = torch.ones((1, 1, 512 * 512), dtype=torch.float16)
+        torch.testing.assert_close(soft_dice_score(mask, mask, dims=(0, 2)), torch.ones(1))
+
     def test_soft_jaccard_score(self):
         y_pred = torch.tensor([1.0, 1.0, 1.0]).view(1, 1, 1, -1)
         y_true = torch.tensor(([1, 0, 1])).view(1, 1, 1, -1)
@@ -135,6 +138,9 @@ class TestDiceAndJaccard:
 
         jaccard_score = soft_jaccard_score(y_pred, y_true, dims=(1, 2)).mean()
         assert float(jaccard_score) == pytest.approx(0.666666, abs=1e-6)
+
+        mask = torch.ones((1, 1, 512 * 512), dtype=torch.float16)
+        torch.testing.assert_close(soft_jaccard_score(mask, mask, dims=(0, 2)), torch.ones(1))
 
     @pytest.mark.parametrize(('y_pred', 'y_true', 'pred_view', 'expected_loss'), BINARY_DICE_RECIPES)
     @pytest.mark.parametrize(('criterion', 'options'), [(DiceLoss, {'ignore_index': -100}), (JaccardLoss, {})])

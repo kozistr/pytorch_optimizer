@@ -26,6 +26,8 @@ def soft_jaccard_score(
         torch.Tensor: Score after reducing `dims`, or a scalar when `dims=None`.
 
     """
+    output = output.to(torch.promote_types(output.dtype, torch.float32))
+
     if dims is not None:
         intersection = torch.sum(output * target, dim=dims)
         cardinality = torch.sum(output + target, dim=dims)
