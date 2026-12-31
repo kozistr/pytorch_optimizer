@@ -30,8 +30,8 @@ class TverskyLoss(nn.Module):
 
         """
         dtype = torch.promote_types(torch.promote_types(y_pred.dtype, y_true.dtype), torch.float32)
-        y_pred = y_pred.to(dtype).sigmoid().view(-1)
-        y_true = y_true.to(dtype).view(-1)
+        y_pred = y_pred.to(dtype).sigmoid().reshape(-1)
+        y_true = y_true.to(dtype).reshape(-1)
 
         tp = (y_pred * y_true).sum()
         fp = ((1.0 - y_true) * y_pred).sum()
