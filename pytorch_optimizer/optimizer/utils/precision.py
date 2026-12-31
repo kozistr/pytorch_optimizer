@@ -1,6 +1,14 @@
 import torch
 from torch import nn
 
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
+
+if has_dtensor:
+    try:
+        from torch.distributed.tensor import _utils as dtensor_utils
+    except ImportError:  # pragma: no cover
+        from torch.distributed._tensor import _utils as dtensor_utils  # type: ignore
+
 
 def has_overflow(grad_norm: torch.Tensor) -> bool:
     """Return whether a tensor contains NaN or infinite values."""
@@ -13,7 +21,7 @@ def to_real(x: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def copy_stochastic(target: torch.Tensor, source: torch.Tensor) -> None:
+def copy_stochastic(target: torch.Tensor, source: torch.Tensor, *, step: int | None = None, offset: int = 0) -> None:
     """Copy float32 values to bfloat16 with stochastic rounding.
 
     reference: https://github.com/pytorch/pytorch/issues/120376#issuecomment-1974828905
@@ -21,14 +29,32 @@ def copy_stochastic(target: torch.Tensor, source: torch.Tensor) -> None:
     Args:
         target: A tensor in bfloat16 format to copy to.
         source: A tensor in float32 format to copy from.
+        step: Use deterministic rounding for this step. `None` uses the PyTorch random generator.
+        offset: Flat index of the first element for a contiguous shard.
 
     """
-    result = torch.randint_like(
-        source,
-        dtype=torch.int32,
-        low=0,
-        high=1 << 16,
-    )
+    if has_dtensor and isinstance(source, DTensor):
+        if step is not None:
+            layout = (source.shape, source.device_mesh, source.placements)
+            if hasattr(dtensor_utils, 'compute_local_shape_and_global_offset'):
+                shape, starts = dtensor_utils.compute_local_shape_and_global_offset(*layout)
+            else:  # pragma: no cover
+                shape, starts = source.to_local().shape, dtensor_utils.compute_local_offset(*layout)
+            index = torch.zeros(shape, dtype=torch.int64, device=source.device)
+            for axis, (start, size) in enumerate(zip(starts, shape)):
+                coords = torch.arange(start, start + size, device=source.device)
+                index.mul_(source.shape[axis]).add_(coords.view([-1] + [1] * (source.ndim - axis - 1)))
+        target, source = target.to_local(), source.to_local()
+    elif step is not None:
+        index = torch.arange(source.numel(), device=source.device, dtype=torch.int64).reshape(source.shape)
+
+    if step is None:
+        result = torch.randint_like(source, dtype=torch.int32, low=0, high=1 << 16)
+    else:
+        index.add_(offset + step * 0x9E3779B9)
+        index = (index ^ (index >> 16)) * 0x45D9F3B
+        index = (index ^ (index >> 16)) * 0x45D9F3B
+        result = (index ^ (index >> 16)).int().bitwise_and_(0xFFFF)
 
     result.add_(source.view(dtype=torch.int32))
 
