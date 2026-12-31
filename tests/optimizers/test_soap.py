@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 import pytest
 import torch
 
@@ -6,6 +8,44 @@ from tests.utils import build_optimizer
 
 
 class TestSoap:
+    def test_batched_momentum_refresh(self, device):
+        params = [make_parameter((2, 3), dtype=torch.float64, device=device) for _ in range(2)]
+        reference = [p.detach().clone().requires_grad_() for p in params]
+        options = {'precondition_frequency': 2, 'normalize_gradient': True, 'betas': (0.7, 0.9)}
+        batched = build_optimizer('soap', params, foreach=True, **options)
+        single = build_optimizer('soap', reference, foreach=False, **options)
+        momentum = [torch.zeros_like(p) for p in params]
+        for step in range(5):
+            for i, (p, ref) in enumerate(zip(params, reference)):
+                grad = torch.arange(6, device=device, dtype=p.dtype).reshape_as(p).roll(step + i, dims=1)
+                p.grad = ref.grad = grad - (step + 1)
+                if step:
+                    momentum[i].lerp_(p.grad, 0.3)
+
+            batched.step()
+            single.step()
+            torch.testing.assert_close(params, reference)
+            for p, expected in zip(params, momentum):
+                state = batched.state[p]
+                torch.testing.assert_close(batched.project(state['exp_avg'], state, project_type='backward'), expected)
+
+        checkpoint = deepcopy(batched.state_dict())
+        checkpoint['param_groups'][0].pop('projected_momentum')
+        for state, expected in zip(checkpoint['state'].values(), momentum):
+            state['exp_avg'] = expected
+        single.load_state_dict(checkpoint)
+        batched.step()
+        single.step()
+        torch.testing.assert_close(params, reference)
+
+    def test_zero_gram_refresh(self):
+        p = make_parameter((2, 3))
+        optimizer = build_optimizer('soap', [p], precondition_frequency=1)
+        optimizer.step()
+        initial = optimizer.state[p]['Q']
+        optimizer.step()
+        torch.testing.assert_close(optimizer.state[p]['Q'], initial)
+
     @pytest.mark.parametrize(
         'params',
         [

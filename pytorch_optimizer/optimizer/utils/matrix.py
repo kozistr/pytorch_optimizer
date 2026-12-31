@@ -282,6 +282,15 @@ def compute_power_svd(matrix: torch.Tensor, power: float) -> torch.Tensor:
     return ((u * s.unsqueeze(-2)) @ vh).to(matrix.dtype)
 
 
+def qr_basis(matrix: torch.Tensor) -> torch.Tensor:
+    """Return a QR basis with a positive diagonal in R."""
+    q, r = torch.linalg.qr(matrix)
+    signs = r.diagonal(dim1=-2, dim2=-1).sign()
+    signs.masked_fill_(signs == 0, 1.0)
+
+    return q * signs.unsqueeze(-2)
+
+
 def _orthogonalize_dtensor(g: torch.Tensor, helper: Callable[..., torch.Tensor], **kwargs) -> torch.Tensor:
     result = helper(g.full_tensor(), **kwargs)
     return DTensor.from_local(result, device_mesh=g.device_mesh).redistribute(placements=g.placements)
