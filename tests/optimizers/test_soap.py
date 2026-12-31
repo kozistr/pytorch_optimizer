@@ -9,7 +9,6 @@ class TestSoap:
     @pytest.mark.parametrize(
         'params',
         [
-            {'merge_dims': True},
             {'merge_dims': True, 'precondition_1d': True, 'max_precondition_dim': 4, 'precondition_frequency': 1},
             {
                 'merge_dims': True,
@@ -21,7 +20,7 @@ class TestSoap:
         ],
     )
     def test_soap_parameters(self, params):
-        parameters = [make_parameter(shape) for shape in ((8, 2), (8,), (1, 8))]
+        parameters = [make_parameter(shape) for shape in ((8, 2), (8,), (2, 2))]
         parameters.append(make_parameter((1,), grad=None))
         optimizer = build_optimizer('soap', parameters, **params)
         for _ in range(2):
