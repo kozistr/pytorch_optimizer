@@ -1,4 +1,3 @@
-from copy import deepcopy
 from io import BytesIO
 
 import pytest
@@ -42,7 +41,7 @@ CHECKPOINT_OPTIONS = {
     'ranger21': {'num_iterations': 10, 'lookahead_merge_time': 3},
     'spam': {'density': 0.5, 'update_proj_gap': 3, 'warmup_epoch': 2, 'grad_accu_steps': 0},
     'stablespam': {'update_proj_gap': 3, 't_max': 10},
-    'kron': {'balance_prob': 0.0},
+    'kron': {'balance_prob': 0.0, 'mu_dtype': torch.bfloat16},
     'adashift': {'keep_num': 1},
     'sgdw': {'momentum': 0.9},
     'scalableshampoo': {
@@ -53,6 +52,10 @@ CHECKPOINT_OPTIONS = {
     'lbfgs': {'max_iter': 3},
     'bsam': {'num_data': 100},
     'ssam': {'base_optimizer': torch.optim.AdamW, 'update_freq': 1},
+}
+CHECKPOINT_STATE_KEYS = {
+    'kron': ('momentum_buffer', 'Q'),
+    'qhadam': ('beta1_weight', 'beta2_weight'),
 }
 
 
@@ -147,6 +150,9 @@ class TestOptimizerInterface:
 
         def setup_optimizer():
             model, _ = build_model()
+            if optimizer_name in CHECKPOINT_STATE_KEYS:
+                model.fc1.to(dtype=torch.bfloat16)
+                model.fc2.bias.requires_grad_(False)
 
             parameters = model if optimizer_name in MODEL_OPTIMIZERS else model.parameters()
             parameters, options = build_optimizer_parameters(
@@ -160,7 +166,7 @@ class TestOptimizerInterface:
             return model, optimizer
 
         def step(optimizer, model):
-            parameters = tuple(model.parameters())
+            parameters = tuple(p for p in model.parameters() if p.requires_grad)
 
             @torch.enable_grad()
             def closure():
@@ -201,42 +207,17 @@ class TestOptimizerInterface:
         restored.load_state_dict(torch.load(checkpoint, weights_only=False))
         restored_model.load_state_dict(model.state_dict())
 
+        if optimizer_name in CHECKPOINT_STATE_KEYS:
+            restored_state = restored.state_dict()['state']
+            for index, state in optimizer.state_dict()['state'].items():
+                for key in CHECKPOINT_STATE_KEYS[optimizer_name]:
+                    torch.testing.assert_close(restored_state[index][key], state[key], rtol=0.0, atol=0.0)
+
         for _ in range(3):
             step(optimizer, model)
             step(restored, restored_model)
 
             torch.testing.assert_close(restored_model.state_dict(), model.state_dict(), rtol=0.0, atol=0.0)
-
-    @pytest.mark.parametrize(
-        ('optimizer_name', 'dtype', 'options'),
-        [
-            ('kron', torch.bfloat16, {'balance_prob': 0.0}),
-            ('kron', torch.float32, {'balance_prob': 0.0, 'mu_dtype': torch.bfloat16}),
-            ('qhadam', torch.bfloat16, {}),
-        ],
-    )
-    def test_checkpoint_state_dtypes(self, optimizer_name, dtype, options):
-        def step(optimizer, seed):
-            with torch.random.fork_rng(devices=[]):
-                torch.random.default_generator.manual_seed(seed)
-                param = optimizer.param_groups[0]['params'][0]
-                param.grad = torch.randn_like(param)
-                optimizer.step()
-
-        # The second parameter has no gradient, so it has no saved state.
-        params = [make_parameter((3, 2), dtype=dtype, grad=None) for _ in range(2)]
-        optimizer = build_optimizer(optimizer_name, params, lr=0.1, **options)
-        for seed in range(4):
-            step(optimizer, seed)
-
-        restored_params = [param.detach().clone().requires_grad_() for param in params]
-        restored = build_optimizer(optimizer_name, restored_params, lr=0.1, **options)
-        restored.load_state_dict(deepcopy(optimizer.state_dict()))
-        for seed in range(4, 12):
-            step(optimizer, seed)
-            step(restored, seed)
-
-        torch.testing.assert_close(restored_params, params, rtol=0.0, atol=0.0)
 
     @pytest.mark.parametrize('optimizer_name', RECIPE_OPTIMIZER_NAMES)
     def test_closure(self, optimizer_name):

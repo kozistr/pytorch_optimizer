@@ -286,15 +286,6 @@ class TestMagma:
         new_optimizer.load_state_dict(state_dict)
         assert new_optimizer.state[new_parameter].keys() == optimizer.state[parameter].keys()
 
-    @pytest.mark.parametrize('optimizer_name', ['adamw', 'adamp'])
-    def test_magma_maximize(self, optimizer_name):
-        params = [make_parameter((2, 2), grad=gradient) for gradient in (0.5, -0.5)]
-
-        for param, maximize in zip(params, (True, False)):
-            Magma(build_optimizer(optimizer_name, [param], lr=1e-1, maximize=maximize), mask_prob=1.0).step()
-
-        torch.testing.assert_close(params[0], params[1])
-
 
 class TestOrthoGrad:
     def test_foreach_update(self):

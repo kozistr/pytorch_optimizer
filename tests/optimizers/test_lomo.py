@@ -67,29 +67,25 @@ class TestLomo:
             assert param.grad is None
             torch.testing.assert_close(param, previous)
 
-    def test_dynamic_scaler(self):
-        scaler = DynamicLossScaler(init_scale=2.0 ** 15, scale_window=1, threshold=1e-2)  # fmt: skip
+    @pytest.mark.parametrize(
+        ('scale_window', 'tolerance', 'updates'),
+        [
+            (1, 0.0, [(False, 16.0)]),
+            (
+                2,
+                0.75,
+                [
+                    (False, 8.0), (True, 8.0),
+                    (False, 8.0), (False, 16.0),
+                    (False, 16.0), (True, 16.0),
+                    (True, 16.0), (True, 8.0),
+                ],
+            ),
+        ],
+    )
+    def test_dynamic_scaler(self, scale_window, tolerance, updates):
+        scaler = DynamicLossScaler(init_scale=16.0, scale_window=scale_window, tolerance=tolerance, threshold=1e-2)
         scaler.decrease_loss_scale()
-        scaler.update_scale(overflow=False)
-        assert scaler.loss_scale == 2.0 ** 15
-
-    def test_dynamic_scaler_resets_overflow_history_on_growth(self):
-        scaler = DynamicLossScaler(init_scale=8.0, scale_window=2, tolerance=0.75)
-
-        # The first overflow is tolerated: 1 / 2 < 0.75.
-        for overflow in (False, True, False, False):
+        for overflow, expected in updates:
             scaler.update_scale(overflow=overflow)
-        assert scaler.loss_scale == 16.0
-        assert scaler.overflows_since_rescale == 0
-
-        # One overflow in two events at the *new* scale is tolerated.
-        for overflow in (False, True):
-            scaler.update_scale(overflow=overflow)
-        assert scaler.loss_scale == 16.0
-        assert scaler.overflows_since_rescale == 1
-
-        # Consecutive overflows eventually reach tolerance, then reset history.
-        for _ in range(2):
-            scaler.update_scale(overflow=True)
-        assert scaler.loss_scale == 8.0
-        assert scaler.overflows_since_rescale == 0
+            assert scaler.loss_scale == expected

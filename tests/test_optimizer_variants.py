@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 import torch
 
-from pytorch_optimizer import KLShampoo, load_optimizer
+from pytorch_optimizer import KLShampoo, Magma, load_optimizer
 from tests.fixtures import build_model
 from tests.optimizer_cases import FOREACH_OPTIMIZERS, GRADIENT_OPTIONS, MAXIMIZE_OPTIMIZERS, SKIP_CAPABILITY_PROBE
 from tests.utils import Trainer, build_optimizer, build_optimizer_parameters, ids
@@ -128,19 +128,23 @@ STABLE_ADAMW_SUPPORTED_OPTIMIZERS: list[tuple[str, dict[str, Any], int]] = [
 
 class TestMaximize:
     @pytest.mark.parametrize(
-        ('optimizer_name', 'foreach'),
+        ('optimizer_name', 'foreach', 'wrap_magma'),
         [
-            (name, foreach)
+            (name, foreach, False)
             for name in sorted(MAXIMIZE_OPTIMIZERS)
             if name not in SKIP_CAPABILITY_PROBE
             for foreach in ([False, True] if name in FOREACH_OPTIMIZERS else [False])
+        ]
+        + [
+            pytest.param('adamw', False, True, id='magma-adamw'),
+            pytest.param('adamp', False, True, id='magma-adamp'),
         ],
     )
-    def test_maximize(self, optimizer_name, foreach, device):
+    def test_maximize(self, optimizer_name, foreach, wrap_magma, device):
         shape = (2, 2, 1) if optimizer_name == 'splus' else (2, 2)
         shapes = [shape]
         options = GRADIENT_OPTIONS.get(optimizer_name, {}).copy()
-        iterations = 1
+        iterations = 2 if optimizer_name in ('adan', 'dadaptadan') else 1
 
         if issubclass(load_optimizer(optimizer_name), KLShampoo):
             shapes.extend([shape, ()])
@@ -149,9 +153,6 @@ class TestMaximize:
 
         if optimizer_name == 'adagc':
             options['warmup_steps'] = 2
-            iterations = 2
-
-        if optimizer_name in ('adan', 'dadaptadan'):
             iterations = 2
 
         if optimizer_name == 'dadaptadan':
@@ -163,36 +164,32 @@ class TestMaximize:
         if optimizer_name == 'kron':
             options.update(pre_conditioner_update_probability=1.0, balance_prob=0.0)
 
+        if wrap_magma:
+            options['lr'] = 0.1
+
         params = [
             [torch.full(shape, 2.0, requires_grad=True, device=device) for shape in shapes]
             for _ in range(2)
         ]
-        for side, gradient in zip(params, (0.5, -0.5)):
-            for param in side:
-                param.grad = torch.full_like(param, gradient)
+        for side, maximize in zip(params, (True, False)):
+            optimizer = build_optimizer(optimizer_name, side, maximize=maximize, **options)
+            if wrap_magma:
+                optimizer = Magma(optimizer, mask_prob=1.0)
+            if optimizer_name.startswith('schedulefree'):
+                optimizer.train()
 
-        ascent = build_optimizer(optimizer_name, params[0], maximize=True, **options)
-        descent = build_optimizer(optimizer_name, params[1], maximize=False, **options)
+            step_options = {}
+            if optimizer_name in ('adahessian', 'sophiah'):
+                step_options['hessian'] = [torch.ones_like(side[0])]
 
-        if optimizer_name.startswith('schedulefree'):
-            ascent.train()
-            descent.train()
-
-        for optimizer in (ascent, descent):
             with torch.random.fork_rng(devices=[device] if device.type == 'cuda' else []):
                 torch.manual_seed(42)
-                options = {'hessian': [torch.ones_like(optimizer.param_groups[0]['params'][0])]} if (
-                    optimizer_name in ('adahessian', 'sophiah')
-                ) else {}
-
-                parameters = optimizer.param_groups[0]['params']
-                gradients = [param.grad.clone() for param in parameters]
 
                 for _ in range(iterations):
-                    for param, gradient in zip(parameters, gradients):
-                        param.grad = gradient.clone()
+                    for param in side:
+                        param.grad = torch.full_like(param, 0.5 if maximize else -0.5)
 
-                    optimizer.step(lambda: 0.1, **options)
+                    optimizer.step(lambda: 0.1, **step_options)
 
         torch.testing.assert_close(params[0], params[1])
 
