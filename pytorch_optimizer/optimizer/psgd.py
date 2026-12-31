@@ -116,12 +116,13 @@ class Kron(BaseOptimizer):
 
             for p, key in zip(group['params'], saved_group['params']):
                 saved_state = state_dict['state'].get(key, {})
-                if 'expressions' in saved_state:
-                    self.state[p]['q_expressions'] = self.state[p].pop('expressions')[1]
                 if mu_dtype is not None and 'momentum_buffer' in saved_state:
                     self.state[p]['momentum_buffer'] = saved_state['momentum_buffer'].to(p.device, mu_dtype)
-                if precondition_dtype is not None and 'Q' in saved_state:
-                    self.state[p]['Q'] = [q.to(p.device, precondition_dtype) for q in saved_state['Q']]
+                if 'Q' in saved_state:
+                    state = self.state[p]
+                    if precondition_dtype is not None:
+                        state['Q'] = [q.to(p.device, precondition_dtype) for q in saved_state['Q']]
+                    state['expressions'] = get_q_expressions(state['Q'])
 
     def init_group(self, group: ParamGroup, **kwargs) -> None:
         if 'step' not in group:
@@ -177,7 +178,7 @@ class Kron(BaseOptimizer):
 
                 if len(state) == 0:
                     state['momentum_buffer'] = torch.zeros_like(p, dtype=mu_dtype or p.dtype)
-                    state['Q'], state['q_expressions'] = initialize_q_expressions(
+                    state['Q'], state['expressions'] = initialize_q_expressions(
                         p,
                         group['precondition_init_scale'],
                         group['max_size_triangular'],
@@ -202,7 +203,7 @@ class Kron(BaseOptimizer):
                 if do_update:
                     update_precondition(
                         state['Q'],
-                        state['q_expressions'],
+                        state['expressions'],
                         torch.randn_like(de_biased_momentum, dtype=precondition_dtype),
                         de_biased_momentum
                         if group['momentum_into_precondition_update']
@@ -234,12 +235,11 @@ def initialize_q_expressions(
     dtype: torch.dtype | None = None,
 ) -> tuple[list[torch.Tensor], list[str]]:
     """Initialize Kronecker factors and the two-input contractions for their updates."""
-    letters: str = ascii_lowercase + ascii_uppercase
-
     t_dtype: torch.dtype = dtype if dtype is not None else t.dtype
     shape = t.shape
     if len(shape) == 0:
-        return [scale * torch.ones_like(t, dtype=t_dtype)], [',->']
+        qs = [scale * torch.ones_like(t, dtype=t_dtype)]
+        return qs, get_q_expressions(qs)
 
     if len(shape) > 13:
         raise ValueError(f'got tensor with dim {len(t.shape)}. Einstein runs out of letters!')
@@ -264,19 +264,31 @@ def initialize_q_expressions(
             'it must be one of [None, `one_diag`, `smart_one_diag`, `all_diag`]'
         )
 
-    qs: list[torch.Tensor] = []
-    expr_gr = []
-    for i, (size, dim_d) in enumerate(zip(shape, dim_diag)):
-        piece1 = ''.join(letters[i + 13] if j == i else letters[j] for j in range(len(shape)))
+    qs = []
+    for size, dim_d in zip(shape, dim_diag):
         if size == 1 or size > max_size or len(shape) < min_ndim_triangular or dim_d:
             qs.append(scale * torch.ones(size, dtype=t_dtype, device=t.device))
-            expr_gr.append(f'{piece1},{piece1}->{letters[i + 13]}')
         else:
             qs.append(scale * torch.eye(size, dtype=t_dtype, device=t.device))
-            piece2 = ''.join(letters[i + 26] if j == i else letters[j] for j in range(len(shape)))
-            expr_gr.append(f'{piece1},{piece2}->{letters[i + 13]}{letters[i + 26]}')
 
-    return qs, expr_gr
+    return qs, get_q_expressions(qs)
+
+
+def get_q_expressions(qs: list[torch.Tensor]) -> list[str]:
+    """Derive the factor contractions from the current factors, including after checkpoint restore."""
+    if qs[0].ndim == 0:
+        return [',->']
+
+    axes = ascii_lowercase[:len(qs)]
+    expressions = []
+    for i, q in enumerate(qs):
+        if q.ndim == 1:
+            expressions.append(f'{axes},{axes}->{axes[i]}')
+        else:
+            other = axes[:i] + ascii_uppercase[i] + axes[i + 1:]
+            expressions.append(f'{axes},{other}->{axes[i]}{ascii_uppercase[i]}')
+
+    return expressions
 
 
 def balance_q(q_in: list[torch.Tensor]) -> None:

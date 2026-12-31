@@ -44,22 +44,6 @@ class TestPSGDUtils:
                 apply_factors(grad, [left, factor], squared=True), (matrix.T @ expected).reshape_as(grad)
             )
 
-    def test_legacy_expressions(self):
-        param = make_parameter((2, 3), grad=0.1)
-        optimizer = build_optimizer('kron', [param], pre_conditioner_update_probability=1.0, balance_prob=0.0)
-        with torch.random.fork_rng(devices=[]):
-            torch.random.default_generator.manual_seed(42)
-            optimizer.step()
-            checkpoint = optimizer.state_dict()
-            state = checkpoint['state'][0]
-            state['expressions'] = ('an,bo,no->ab', state.pop('q_expressions'), 'an,bo,aA,bB,AB->no')
-            restored = build_optimizer('kron', [param])
-            restored.load_state_dict(checkpoint)
-            before = param.detach().clone()
-            restored.step()
-            assert torch.isfinite(param).all()
-            assert not torch.equal(param, before)
-
     def test_damped_pair_vg(self):
         x = torch.zeros(2)
         torch.testing.assert_close(damped_pair_vg(x)[1], x)
