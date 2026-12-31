@@ -32,17 +32,16 @@ def test_kron_optimizer(probability):
 
 class TestPSGDUtils:
     def test_rectangular_factors(self, device):
-        grad = torch.arange(1, 7, dtype=torch.float64, device=device).reshape(2, 3)
-        left = torch.tensor([[1.0, -0.5], [0.0, 2.0]], dtype=grad.dtype, device=device)
-        right = torch.tensor([[1.0, 0.5, 0.2], [0.0, 1.5, -0.2], [0.0, 0.0, 2.0]], dtype=grad.dtype, device=device)
-
+        grad = torch.arange(1.0, 7.0, device=device).reshape(2, 3)
+        left = torch.tensor([[1.0, -0.5], [0.0, 2.0]], device=device)
+        right = torch.tensor([[1.0, 0.5, 0.0], [0.0, 1.5, -0.5], [0.0, 0.0, 2.0]], device=device)
         for factor in (right, right.diagonal()):
-            matrix = torch.kron(left, right if factor.ndim == 2 else torch.diag(factor))
+            matrix = torch.kron(left, factor if factor.ndim == 2 else torch.diag(factor))
             expected = matrix @ grad.flatten()
-            torch.testing.assert_close(apply_factors(grad, [left, factor], squared=False), expected.reshape_as(grad))
-            torch.testing.assert_close(
-                apply_factors(grad, [left, factor], squared=True), (matrix.T @ expected).reshape_as(grad)
-            )
+            for squared in (False, True):
+                result = apply_factors(grad, [left, factor], squared=squared)
+                target = matrix.T @ expected if squared else expected
+                torch.testing.assert_close(result.flatten(), target)
 
     def test_damped_pair_vg(self):
         x = torch.zeros(2)

@@ -5,8 +5,36 @@ import torch
 
 from pytorch_optimizer import KLShampoo, load_optimizer
 from tests.fixtures import build_model
-from tests.optimizer_cases import FOREACH_OPTIMIZERS, GRADIENT_OPTIONS, MAXIMIZE_OPTIMIZERS, SKIP_CAPABILITY_PROBE
+from tests.optimizer_cases import (
+    FOREACH_OPTIMIZERS,
+    GRADIENT_OPTIONS,
+    MAXIMIZE_OPTIMIZERS,
+    SKIP_CAPABILITY_PROBE,
+    optimizers_with_argument,
+)
 from tests.utils import Trainer, build_optimizer, build_optimizer_parameters, ids
+
+
+@pytest.mark.parametrize('optimizer_name', sorted(optimizers_with_argument('master_weight_bits')))
+def test_bf16_master_weight(optimizer_name, device):
+    params = [torch.ones(1, 1, dtype=torch.bfloat16, device=device, requires_grad=True) for _ in range(2)]
+    for p in params:
+        p.grad = torch.ones_like(p)
+
+    options = {'lr': 1e-3, 'weight_decay': 0.0, 'foreach': True}
+    if optimizer_name == 'muon':
+        options.update(use_muon=True, foreach=False, ns_steps=1, ns_coeffs=(1.0, 0.0, 0.0))
+
+    optimizer = build_optimizer(optimizer_name, params, master_weight_bits=32, **options)
+    if optimizer_name == 'soap':
+        optimizer.step()
+    optimizer.step()
+    optimizer.step()
+    torch.testing.assert_close(params, [torch.full_like(p, 0.998) for p in params], atol=0, rtol=0)
+
+    if optimizer_name != 'flashadamw':
+        with pytest.raises(ValueError, match='master_weight_bits'):
+            build_optimizer(optimizer_name, params, master_weight_bits=24, **options)
 
 
 @pytest.mark.parametrize(

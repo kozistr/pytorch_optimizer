@@ -72,23 +72,6 @@ def _check_sharded_muon_case(dtensor, mesh, optimizer_name, foreach, ns_method):
 
 
 class TestMuon:
-    @pytest.mark.parametrize('foreach', [False, True])
-    def test_bf16_master_weight(self, foreach, device):
-        p = make_parameter(dtype=torch.bfloat16, device=device, grad=1.0)
-        with torch.no_grad():
-            p.fill_(1.0)
-
-        optimizer = build_optimizer(
-            'muon', [p], use_muon=True, master_weight_bits=32, foreach=foreach, lr=1e-3, momentum=0.0,
-            ns_steps=1, ns_coeffs=(1.0, 0.0, 0.0),
-        )
-        optimizer.step()
-        optimizer.step()
-        torch.testing.assert_close(p, torch.full_like(p, 0.998), atol=0, rtol=0)
-
-        with pytest.raises(ValueError, match='master_weight_bits'):
-            build_optimizer('muon', [p], use_muon=True, master_weight_bits=24)
-
     @pytest.mark.parametrize(
         ('shape', 'keller_factor', 'moonlight_factor'),
         [
