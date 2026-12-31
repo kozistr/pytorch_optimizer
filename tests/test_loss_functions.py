@@ -229,7 +229,7 @@ class TestBiTemperedLoss:
 
     @pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16, torch.float16])
     @pytest.mark.parametrize('ignore_index', [None, -100])
-    def test_mean(self, dtype, ignore_index):
+    def test_mean_matches_valid_sample(self, dtype, ignore_index):
         # A half-precision sum over the valid samples overflows before division.
         size = 2**15 if dtype == torch.float16 and ignore_index is not None else 2
         logits = torch.full((size, 1), 4.0, dtype=dtype)
