@@ -592,7 +592,7 @@ class ScheduleFreeRAdam(BaseOptimizer):
                 degenerated_to_sgd=False,
             )
             if lr < 0.0:
-                lr = float(not group['silent_sgd_phase'])
+                lr = 0.0 if group['silent_sgd_phase'] else -lr
             elif n_sma > 4.0:
                 lr = lr / bias_correction2_sq
 
