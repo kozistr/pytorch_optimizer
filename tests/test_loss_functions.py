@@ -181,92 +181,70 @@ def test_ldam_loss():
     assert loss.item() == pytest.approx(4.5767049, abs=1e-6)
 
 
-def test_bi_tempered_log_loss_func():
-    y_pred = torch.FloatTensor(
-        [[0.1, 0.2, 0.3, 0.4], [0.1, 0.5, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4]]
+class TestBiTemperedLoss:
+    @pytest.fixture
+    def multiclass_inputs(self):
+        y_pred = torch.tensor(
+            [[0.1, 0.2, 0.3, 0.4], [0.1, 0.5, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4]]
+        )
+        return y_pred, torch.arange(4)
+
+    def test_function(self, multiclass_inputs):
+        y_pred, y_true = multiclass_inputs
+        for reduction, expected in [('mean', 0.6417), ('sum', 2.5668)]:
+            loss = bi_tempered_logistic_loss(y_pred, y_true, t1=0.5, t2=1.0, reduction=reduction)
+            torch.testing.assert_close(loss, torch.tensor(expected), atol=1e-4, rtol=0.0)
+
+    def test_backward(self):
+        y_pred = make_parameter((4, 4), grad=None)
+        loss = bi_tempered_logistic_loss(y_pred, torch.arange(4), t1=0.5, t2=0.5)
+        loss.backward()
+
+        assert torch.isfinite(y_pred.grad).all()
+        assert y_pred.grad.abs().sum() > 0
+
+    def test_invalid_binary_shape(self):
+        criterion = BinaryBiTemperedLogisticLoss(0.8, 2.0)
+        with pytest.raises(ValueError):
+            criterion(torch.zeros(1, 1), torch.zeros(1, 2))
+
+    @pytest.mark.parametrize(
+        ('reduction', 'expected_multiclass', 'expected_binary'),
+        [
+            ('mean', 0.939503, 0.0613368),
+            ('sum', 3.758012, 0.0613368),
+            ('none', [0.9840, 0.9139, 0.9412, 0.9190], [[[0.0, 0.0613]]]),
+        ],
     )
-    y_true = torch.LongTensor([0, 1, 2, 3])
+    def test_reduction(self, multiclass_inputs, reduction, expected_multiclass, expected_binary):
+        options = {'label_smooth': 0.1, 'ignore_index': -100, 'reduction': reduction}
+        multiclass = BiTemperedLogisticLoss(1.0, 2.0, **options)(*multiclass_inputs)
+        binary = BinaryBiTemperedLogisticLoss(0.8, 2.0, **options)(
+            torch.tensor([[[-0.9108, -1.2545]]]), torch.tensor([[[-100.0, 0.0]]])
+        )
 
-    loss = bi_tempered_logistic_loss(y_pred, y_true, t1=0.5, t2=1.0, reduction='mean')
-    assert loss == pytest.approx(0.6417, abs=1e-4)
+        atol = 1e-4 if reduction == 'none' else 1e-6
+        torch.testing.assert_close(multiclass, torch.tensor(expected_multiclass), atol=atol, rtol=0.0)
+        torch.testing.assert_close(binary, torch.tensor(expected_binary), atol=atol, rtol=0.0)
 
-    loss = bi_tempered_logistic_loss(y_pred, y_true, t1=0.5, t2=1.0, reduction='sum')
-    assert loss == pytest.approx(2.5668, abs=1e-4)
+    @pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16, torch.float16])
+    @pytest.mark.parametrize('ignore_index', [None, -100])
+    def test_mean(self, dtype, ignore_index):
+        # A half-precision sum over the valid samples overflows before division.
+        size = 2**15 if dtype == torch.float16 and ignore_index is not None else 2
+        logits = torch.full((size, 1), 4.0, dtype=dtype)
+        targets = torch.zeros_like(logits)
+        if ignore_index is not None:
+            targets[-1] = ignore_index
 
+        scores = torch.cat((-logits, logits), dim=1)
+        labels = targets.long().squeeze(1)
+        expected = bi_tempered_logistic_loss(scores[:1], labels[:1], t1=0.8, t2=1.2)
 
-def test_bi_tempered_log_loss_bwd():
-    y_pred = make_parameter((4, 4), grad=None)
-    y_true = torch.LongTensor([0, 1, 2, 3])
-
-    loss = bi_tempered_logistic_loss(y_pred, y_true, t1=0.5, t2=0.5, reduction='mean')
-    loss.backward()
-
-    assert torch.isfinite(y_pred.grad).all()
-    assert y_pred.grad.abs().sum() > 0
-
-
-def test_binary_bi_tempered_log_loss_exception():
-    criterion = BinaryBiTemperedLogisticLoss(0.8, 2.0, label_smooth=0.1, ignore_index=-100, reduction='mean')
-    with pytest.raises(ValueError):
-        criterion(torch.zeros(1, 1), torch.zeros(1, 2))
-
-
-@pytest.mark.parametrize(
-    'recipe',
-    [('mean', 0.939503), ('sum', 3.758012), ('none', torch.FloatTensor([0.9840, 0.9139, 0.9412, 0.9190]))],
-)
-def test_bi_tempered_log_loss(recipe):
-    reduction, expected_loss = recipe
-
-    criterion = BiTemperedLogisticLoss(1.0, 2.0, label_smooth=0.1, ignore_index=-100, reduction=reduction)
-
-    y_pred = torch.FloatTensor(
-        [[0.1, 0.2, 0.3, 0.4], [0.1, 0.5, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4], [0.1, 0.2, 0.3, 0.4]]
-    )
-    y_true = torch.LongTensor([0, 1, 2, 3])
-
-    loss = criterion(y_pred, y_true)
-
-    if reduction == 'none':
-        torch.testing.assert_close(loss, expected_loss, rtol=1e-4, atol=1e-4)
-    else:
-        assert float(loss) == pytest.approx(expected_loss, abs=1e-6)
-
-
-@pytest.mark.parametrize(
-    'recipe', [('mean', 0.0613368), ('sum', 0.0613368), ('none', torch.FloatTensor([[[0.0000, 0.0613]]]))]
-)
-def test_binary_bi_tempered_log_loss(recipe):
-    reduction, expected_loss = recipe
-
-    criterion = BinaryBiTemperedLogisticLoss(0.8, 2.0, label_smooth=0.1, ignore_index=-100, reduction=reduction)
-
-    y_pred = torch.FloatTensor([[[-0.9108, -1.2545]]])
-    y_true = (y_pred > 0).type_as(y_pred)
-    y_true[:, :, ::2] = -100
-
-    loss = criterion(y_pred, y_true)
-
-    if reduction == 'none':
-        torch.testing.assert_close(loss, expected_loss, rtol=1e-4, atol=1e-4)
-    else:
-        assert float(loss) == pytest.approx(expected_loss, abs=1e-6)
-
-
-@pytest.mark.parametrize(
-    ('loss_type', 'num_classes', 'target_type'),
-    [(BiTemperedLogisticLoss, 2, torch.long), (BinaryBiTemperedLogisticLoss, 1, torch.float16)],
-)
-def test_bi_tempered_mean_fp16(loss_type, num_classes, target_type):
-    size = 2**15
-    y_pred = torch.full((size, num_classes), 4.0, dtype=torch.float16)
-    y_pred[:, 1:] = -4.0
-    y_true = torch.ones(size, dtype=target_type) if num_classes > 1 else torch.zeros(size, 1, dtype=target_type)
-
-    expected = loss_type(0.8, 1.2)(y_pred[:1], y_true[:1])
-    loss = loss_type(0.8, 1.2, ignore_index=-100)(y_pred, y_true)
-
-    torch.testing.assert_close(loss, expected, rtol=1e-2, atol=0.0)
+        multiclass = BiTemperedLogisticLoss(0.8, 1.2, ignore_index=ignore_index)(scores, labels)
+        binary = BinaryBiTemperedLogisticLoss(0.8, 1.2, ignore_index=ignore_index)(logits, targets)
+        torch.testing.assert_close(multiclass, expected)
+        torch.testing.assert_close(binary, expected)
 
 
 @pytest.mark.parametrize(
