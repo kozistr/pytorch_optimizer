@@ -22,6 +22,19 @@ from pytorch_optimizer.optimizer.utils import (
     unit_norm,
 )
 from tests.fixtures import TrainingModel, make_parameter
+from tests.utils.distributed import run_distributed
+
+
+def _check_sharded_rounding(_rank):
+    dtensor = pytest.importorskip('torch.distributed.tensor')
+    mesh = torch.distributed.device_mesh.init_device_mesh('cpu', (2,))
+    source = torch.full((3, 5), 1.00390625)
+    expected = torch.empty_like(source, dtype=torch.bfloat16)
+    copy_stochastic(expected, source, step=42)
+    sharded = dtensor.distribute_tensor(source, mesh, [dtensor.Shard(1)])
+    rounded = torch.empty_like(sharded, dtype=torch.bfloat16)
+    copy_stochastic(rounded, sharded, step=42)
+    torch.testing.assert_close(rounded.full_tensor(), expected, atol=0, rtol=0)
 
 
 class TestVersionUtils:
@@ -184,7 +197,7 @@ class TestMiscUtils:
         copy_stochastic(result, added)
         np.testing.assert_almost_equal(1.0002, result.to(dtype=torch.float32).mean().item(), decimal=4)
 
-    def test_stochastic_rounding_shards(self, device):
+    def test_stochastic_rounding_shards(self, device, tmp_path):
         source = torch.full((1024,), 1.00390625, device=device)
         result = torch.empty_like(source, dtype=torch.bfloat16)
         sharded = torch.empty_like(result)
@@ -195,6 +208,10 @@ class TestMiscUtils:
         assert result.unique().numel() == 2
         copy_stochastic(sharded, source, step=8)
         assert not torch.equal(result, sharded)
+
+        if torch.distributed.is_gloo_available():
+            pytest.importorskip('torch.distributed.tensor')
+            run_distributed(_check_sharded_rounding, tmp_path / 'store')
 
     def test_stochastic_accumulation_hook(self):
         model = TrainingModel(dtype=torch.bfloat16)
