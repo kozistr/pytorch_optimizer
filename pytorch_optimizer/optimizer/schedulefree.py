@@ -780,8 +780,9 @@ class ScheduleFreeWrapper(BaseOptimizer):
         self.train_mode = True
 
     def init_group(self, group: ParamGroup, **kwargs) -> None:
-        if 'step' not in group:
-            group['step'] = 0
+        if 'schedulefree_step' not in group:
+            # Checkpoints saved without this entry kept the step count in `step`.
+            group['schedulefree_step'] = group.get('step', 0) if 'weight_sum' in group else 0
 
         for p in group['params']:
             if p.grad is None:
@@ -814,7 +815,7 @@ class ScheduleFreeWrapper(BaseOptimizer):
 
         for group in self.param_groups:
             self.init_group(group)
-            group['step'] += 1
+            group['schedulefree_step'] += 1
 
             for p in group['params']:
                 if p.grad is None:
@@ -857,7 +858,7 @@ class ScheduleFreeWrapper(BaseOptimizer):
             lr: float = group['lr'] * group.get('d', 1.0)
             lr_max = group['lr_max'] = max(lr, group.get('lr_max', 0))
 
-            weight: float = (group['step'] ** self.r) * (lr_max ** self.weight_lr_power)
+            weight: float = (group['schedulefree_step'] ** self.r) * (lr_max ** self.weight_lr_power)
             weight_sum = group['weight_sum'] = group.get('weight_sum', 0.0) + weight
 
             checkpoint: float = weight / weight_sum if weight_sum != 0.0 else 0.0

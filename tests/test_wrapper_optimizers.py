@@ -523,7 +523,7 @@ class TestBSAM:
 class TestScheduleFreeWrapper:
     def test_schedulefree_wrapper(self):
         params = [make_parameter(grad=1.0), make_parameter((1,), grad=1.0), make_parameter(grad=None)]
-        optimizer = ScheduleFreeWrapper(build_optimizer('adamw', params, lr=1e-3, weight_decay=1e-3))
+        optimizer = ScheduleFreeWrapper(build_optimizer('stableadamw', params, lr=1e-3, weight_decay=1e-3))
 
         with pytest.raises(ValueError):
             optimizer.step()
@@ -534,6 +534,7 @@ class TestScheduleFreeWrapper:
         assert optimizer.__getstate__()['state'] is optimizer.state
         assert str(optimizer) == 'ScheduleFree'
         optimizer.step()
+        torch.testing.assert_close(params[0], torch.full_like(params[0], -1e-3))
         optimizer.step()
         training_params = [param.detach().clone() for param in params]
 
@@ -545,6 +546,13 @@ class TestScheduleFreeWrapper:
         optimizer.add_param_group({'params': []})
         assert optimizer.param_groups[-1]['params'] == []
 
+        # `step` of Prodigy starts at 1, but the first weight is still 1 ** r
+        optimizer = ScheduleFreeWrapper(build_optimizer('prodigy', [make_parameter(grad=1.0)]), r=2.0)
+        optimizer.train()
+        optimizer.step()
+        group = optimizer.param_groups[0]
+        assert group['weight_sum'] == pytest.approx(group['lr_max'] ** 2, abs=0.0)
+
     def test_schedulefree_wrapper_legacy_state_dict(self):
         parameter = make_parameter()
         optimizer = ScheduleFreeWrapper(build_optimizer('sgd', [parameter], lr=0.1))
@@ -553,10 +561,15 @@ class TestScheduleFreeWrapper:
         optimizer.step()
 
         legacy_state = {'schedulefree_state': optimizer.state, 'base_optimizer': optimizer.optimizer.state_dict()}
+        legacy_group = legacy_state['base_optimizer']['param_groups'][0]
+        legacy_group['step'] = legacy_group.pop('schedulefree_step')
 
         same_parameter = ScheduleFreeWrapper(build_optimizer('sgd', [parameter], lr=0.1))
         same_parameter.load_state_dict(legacy_state)
         torch.testing.assert_close(same_parameter.state[parameter]['z'], optimizer.state[parameter]['z'])
+        same_parameter.train()
+        same_parameter.step()
+        assert same_parameter.param_groups[0]['schedulefree_step'] == 2
 
         different_parameter = ScheduleFreeWrapper(build_optimizer('sgd', [make_parameter()], lr=0.1))
         with pytest.raises(ValueError, match='schedule-free state does not match'):
