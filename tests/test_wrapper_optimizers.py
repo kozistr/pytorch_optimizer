@@ -625,7 +625,7 @@ class TestPCGrad:
     @pytest.mark.parametrize('reduction', ['mean', 'sum'])
     def test_pcgrad_preserves_unused_parameters(self, reduction):
         shared = nn.Parameter(torch.tensor([1.0]))
-        task_specific = nn.Parameter(torch.tensor([2.0]))
+        task_specific = nn.Parameter(torch.tensor(2.0))
         unused = nn.Parameter(torch.tensor([3.0]))
 
         optimizer = PCGrad(
@@ -640,7 +640,7 @@ class TestPCGrad:
 
         optimizer.step()
         torch.testing.assert_close(shared, torch.tensor([0.98]))
-        torch.testing.assert_close(task_specific, torch.tensor([1.86]))
+        torch.testing.assert_close(task_specific, torch.tensor(1.86))
         torch.testing.assert_close(unused, torch.tensor([3.0]))
 
     def test_pcgrad_parameters(self):
