@@ -97,6 +97,10 @@ class AdaHessian(BaseOptimizer):
             if 'exp_avg' not in state:
                 state['exp_avg'] = torch.zeros_like(p)
                 state['exp_hessian_diag_sq'] = torch.zeros_like(p)
+                if 'hessian' in state and not kwargs.get('update_hessian'):
+                    state['exp_hessian_diag_sq'].addcmul_(
+                        state['hessian'], state['hessian'], value=1.0 - group['betas'][1]
+                    )
 
     def _step_foreach(
         self,
@@ -131,22 +135,36 @@ class AdaHessian(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
+        step: int = self.param_groups[0].get('step', 0)
+        update_hessian = hessian is not None or step % self.update_period == 0
         for group in self.param_groups:
-            self.init_group(group)
-
-        step: int = self.param_groups[0]['step'] + 1
-        update_hessian = hessian is not None or (step - 1) % self.update_period == 0
+            self.init_group(group, update_hessian=update_hessian)
 
         if hessian is not None:
             self.set_hessian(self.param_groups, self.state, hessian)
-        elif update_hessian:
-            self.zero_hessian(self.param_groups, self.state)
+        else:
+            # A newly active parameter needs curvature even between scheduled estimates.
+            groups = self.param_groups if update_hessian else [
+                {'params': [
+                    p for p in group['params']
+                    if p.grad is not None and p.grad.requires_grad and 'hessian' not in self.state[p]
+                ]}
+                for group in self.param_groups
+            ]
+            self.zero_hessian(groups, self.state)
             self.compute_hutchinson_hessian(
-                param_groups=self.param_groups,
+                param_groups=groups,
                 state=self.state,
                 num_samples=self.num_samples,
                 distribution=self.distribution,
             )
+            if not update_hessian:
+                for group, new in zip(self.param_groups, groups):
+                    for p in new['params']:
+                        state = self.state[p]
+                        state['exp_hessian_diag_sq'].addcmul_(
+                            state['hessian'], state['hessian'], value=1.0 - group['betas'][1]
+                        )
 
         for group in self.param_groups:
             group['step'] += 1
@@ -161,7 +179,7 @@ class AdaHessian(BaseOptimizer):
             if self.can_use_foreach(group, group.get('foreach', self.foreach)):
                 keys = ['exp_avg', 'exp_hessian_diag_sq'] + (['hessian'] if update_hessian else [])
                 params, grads, state = self.collect_trainable_params(group, self.state, state_keys=keys)
-                if not update_hessian or len(state['hessian']) == len(params):
+                if update_hessian or all('hessian' in self.state[p] for p in params):
                     for batch in group_tensors_by_device_and_dtype(params, grads, state):
                         self._step_foreach(
                             group, batch['params'], batch['grads'], batch, bias_correction2, step_size
@@ -169,7 +187,7 @@ class AdaHessian(BaseOptimizer):
                     continue
 
             for p in group['params']:
-                if p.grad is None:
+                if p.grad is None or 'hessian' not in self.state[p]:
                     continue
 
                 grad = p.grad
@@ -190,7 +208,7 @@ class AdaHessian(BaseOptimizer):
                 exp_avg, exp_hessian_diag_sq = state['exp_avg'], state['exp_hessian_diag_sq']
                 exp_avg.lerp_(grad, weight=1.0 - beta1)
 
-                if 'hessian' in state and update_hessian:
+                if update_hessian:
                     exp_hessian_diag_sq.mul_(beta2).addcmul_(state['hessian'], state['hessian'], value=1.0 - beta2)
 
                 de_nom = (exp_hessian_diag_sq / bias_correction2).pow_(group['hessian_power'] / 2).add_(group['eps'])
