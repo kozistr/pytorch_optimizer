@@ -32,6 +32,38 @@ def _get_perturbations_foreach(
     return updates
 
 
+def _restore_weights(optimizer: BaseOptimizer) -> None:
+    for group in optimizer.param_groups:
+        params = [p for p in group['params'] if 'old_p' in optimizer.state[p]]
+        if optimizer.can_use_foreach(
+            group, group.get('foreach'), dtypes=(torch.float32, torch.float64), default_on_cuda=True
+        ):
+            saved = [optimizer.state[p].pop('old_p') for p in params]
+            for batch in group_tensors_by_device_and_dtype(params, saved):
+                torch._foreach_copy_(batch['params'], batch['grads'])
+        else:
+            for p in params:
+                p.copy_(optimizer.state[p].pop('old_p'))
+
+
+def _sam_step(optimizer: 'SAM | LookSAM | FriendlySAM', closure: Closure) -> None:
+    if closure is None:
+        raise NoClosureError(str(optimizer))
+
+    try:
+        optimizer.first_step(zero_grad=True)
+        with torch.enable_grad():
+            closure()
+    except BaseException:
+        _restore_weights(optimizer)
+        for group in optimizer.param_groups:
+            for p in group['params']:
+                optimizer.state[p].pop('old_grad_p', None)
+        raise
+
+    optimizer.second_step()
+
+
 class SAM(BaseOptimizer):
     """Sharpness-aware minimization with a two pass parameter update.
 
@@ -145,22 +177,7 @@ class SAM(BaseOptimizer):
 
     @torch.no_grad()
     def second_step(self, zero_grad: bool = False):
-        for group in self.param_groups:
-            if self.can_use_foreach(
-                group, group.get('foreach'), dtypes=(torch.float32, torch.float64), default_on_cuda=True
-            ):
-                params = [p for p in group['params'] if 'old_p' in self.state[p]]
-                saved = [self.state[p].pop('old_p') for p in params]
-
-                for batch in group_tensors_by_device_and_dtype(params, saved):
-                    torch._foreach_copy_(batch['params'], batch['grads'])
-
-                continue
-
-            for p in group['params']:
-                if 'old_p' in self.state[p]:
-                    p.copy_(self.state[p].pop('old_p'))
-
+        _restore_weights(self)
         self.base_optimizer.step()
 
         if zero_grad:
@@ -178,15 +195,7 @@ class SAM(BaseOptimizer):
             NoClosureError: No closure is supplied.
 
         """
-        if closure is None:
-            raise NoClosureError(str(self))
-
-        self.first_step(zero_grad=True)
-
-        with torch.enable_grad():
-            closure()
-
-        self.second_step()
+        _sam_step(self, closure)
 
     def load_state_dict(self, state_dict: dict):
         super().load_state_dict(state_dict)
@@ -533,10 +542,9 @@ class WSAM(BaseOptimizer):
 
                 for batch in group_tensors_by_device_and_dtype(params, grads):
                     updates = _get_perturbations_foreach(batch['params'], batch['grads'], scale, group['adaptive'])
+                    for p in batch['params']:
+                        self.state[p]['old_p'] = p.clone()
                     torch._foreach_add_(batch['params'], updates)
-
-                    for p, update in zip(batch['params'], updates):
-                        self.state[p]['e_w'] = update
 
                 continue
 
@@ -546,9 +554,8 @@ class WSAM(BaseOptimizer):
 
                 e_w = (torch.pow(p, 2) if group['adaptive'] else 1.0) * p.grad * scale.to(p)
 
+                self.state[p]['old_p'] = p.clone()
                 p.add_(e_w)
-
-                self.state[p]['e_w'] = e_w
 
                 if is_initialized():  # pragma: no cover
                     all_reduce(p.grad, op=ReduceOp.AVG)
@@ -608,19 +615,12 @@ class WSAM(BaseOptimizer):
 
     @torch.no_grad()
     def second_step(self, zero_grad: bool = False):
+        _restore_weights(self)
         for group in self.param_groups:
             if self._can_use_foreach(group):
-                params = [p for p in group['params'] if 'e_w' in self.state[p]]
-                perturbations = [self.state[p].pop('e_w') for p in params]
-
-                for batch in group_tensors_by_device_and_dtype(params, perturbations):
-                    torch._foreach_sub_(batch['params'], batch['grads'])
-
                 continue
 
             for p in group['params']:
-                if 'e_w' in self.state[p]:
-                    p.sub_(self.state[p].pop('e_w'))
                 if p.grad is None:
                     continue
 
@@ -664,10 +664,18 @@ class WSAM(BaseOptimizer):
         enable_running_stats(self.model)
         loss = closure()
 
-        self.first_step(zero_grad=True)
-
-        disable_running_stats(self.model)
-        closure()
+        try:
+            self.first_step(zero_grad=True)
+            disable_running_stats(self.model)
+            closure()
+        except BaseException:
+            _restore_weights(self)
+            for group in self.param_groups:
+                for p in group['params']:
+                    self.state[p].pop('grad', None)
+            raise
+        finally:
+            enable_running_stats(self.model)
 
         self.second_step()
 
@@ -1026,6 +1034,7 @@ class LookSAM(BaseOptimizer):
 
     @torch.no_grad()
     def second_step(self, zero_grad: bool = False):
+        _restore_weights(self)
         step = self.get_step()
 
         for group in self.param_groups:
@@ -1034,8 +1043,6 @@ class LookSAM(BaseOptimizer):
                 continue
 
             for p in group['params']:
-                if 'old_p' in self.state[p]:
-                    p.copy_(self.state[p].pop('old_p'))
                 old_grad_p = self.state[p].pop('old_grad_p', None)
                 if p.grad is None:
                     continue
@@ -1063,12 +1070,6 @@ class LookSAM(BaseOptimizer):
             self.zero_grad()
 
     def _second_step_foreach(self, group: ParamGroup, step: int) -> None:
-        saved_params = [p for p in group['params'] if 'old_p' in self.state[p]]
-        saved = [self.state[p].pop('old_p') for p in saved_params]
-
-        for batch in group_tensors_by_device_and_dtype(saved_params, saved):
-            torch._foreach_copy_(batch['params'], batch['grads'])
-
         params, grads, previous = [], [], []
         full_step = step % self.k == 0
 
@@ -1112,15 +1113,7 @@ class LookSAM(BaseOptimizer):
             NoClosureError: No closure is supplied.
 
         """
-        if closure is None:
-            raise NoClosureError(str(self))
-
-        self.first_step(zero_grad=True)
-
-        with torch.enable_grad():
-            closure()
-
-        self.second_step()
+        _sam_step(self, closure)
 
     def state_dict(self) -> dict:
         state = super().state_dict()
@@ -1293,20 +1286,7 @@ class FriendlySAM(BaseOptimizer):
 
     @torch.no_grad()
     def second_step(self, zero_grad: bool = False):
-        for group in self.param_groups:
-            if self._can_use_foreach(group):
-                params = [p for p in group['params'] if 'old_p' in self.state[p]]
-                saved = [self.state[p].pop('old_p') for p in params]
-
-                for batch in group_tensors_by_device_and_dtype(params, saved):
-                    torch._foreach_copy_(batch['params'], batch['grads'])
-
-                continue
-
-            for p in group['params']:
-                if 'old_p' in self.state[p]:
-                    p.copy_(self.state[p].pop('old_p'))
-
+        _restore_weights(self)
         self.base_optimizer.step()
 
         if zero_grad:
@@ -1324,15 +1304,7 @@ class FriendlySAM(BaseOptimizer):
             NoClosureError: No closure is supplied.
 
         """
-        if closure is None:
-            raise NoClosureError(str(self))
-
-        self.first_step(zero_grad=True)
-
-        with torch.enable_grad():
-            closure()
-
-        self.second_step()
+        _sam_step(self, closure)
 
     def state_dict(self) -> dict:
         state = super().state_dict()
