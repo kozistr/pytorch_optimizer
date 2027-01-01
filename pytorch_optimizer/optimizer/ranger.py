@@ -113,6 +113,7 @@ class Ranger(BaseOptimizer):
         state_dict: dict[str, list[torch.Tensor]],
         step_size: float | torch.Tensor,
         is_rectified: bool,
+        apply_update: bool,
         lookahead: bool,
     ) -> None:
         beta1, beta2 = group['betas']
@@ -126,9 +127,10 @@ class Ranger(BaseOptimizer):
                 if grad.dim() > self.gc_gradient_threshold:
                     centralize_gradient(grad, gc_conv_only=False)
 
-        self.apply_weight_decay_foreach(
-            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
-        )
+        if apply_update or not group['weight_decouple']:
+            self.apply_weight_decay_foreach(
+                params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
+            )
 
         torch._foreach_lerp_(exp_avgs, grads, weight=1.0 - beta1)
         torch._foreach_mul_(exp_avg_sqs, beta2)
@@ -138,7 +140,7 @@ class Ranger(BaseOptimizer):
             de_noms = torch._foreach_sqrt(exp_avg_sqs)
             torch._foreach_add_(de_noms, group['eps'])
             foreach_addcdiv_(params, exp_avgs, de_noms, value=-step_size)
-        else:
+        elif apply_update:
             foreach_add_(params, exp_avgs, alpha=-step_size)
 
         if lookahead:
@@ -161,9 +163,10 @@ class Ranger(BaseOptimizer):
             if self.use_gc and grad.dim() > self.gc_gradient_threshold:
                 centralize_gradient(grad, gc_conv_only=False)
 
-            self.apply_weight_decay(
-                p, grad, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
-            )
+            if step_size > 0 or not group['weight_decouple']:
+                self.apply_weight_decay(
+                    p, grad, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
+                )
             s_grad = self.get_adanorm_gradient(
                 grad, group.get('adanorm', False), state.get('exp_grad_adanorm', None), group.get('adanorm_r', None)
             )
@@ -173,7 +176,7 @@ class Ranger(BaseOptimizer):
             if n_sma >= self.n_sma_threshold:
                 de_nom = exp_avg_sq.sqrt().add_(group['eps'])
                 p.addcdiv_(exp_avg, de_nom, value=-step_size)
-            else:
+            elif step_size > 0:
                 p.add_(exp_avg, alpha=-step_size)
 
             if group['step'] % group['k'] == 0:
@@ -222,6 +225,7 @@ class Ranger(BaseOptimizer):
                         tensors,
                         step_size,
                         n_sma >= self.n_sma_threshold,
+                        bool(step_size > 0),
                         group['step'] % group['k'] == 0,
                     )
             else:
