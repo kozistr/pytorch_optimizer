@@ -92,19 +92,17 @@ class FTRL(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
-        sigmas = torch._foreach_pow(grads, 2)
-        de_noms = torch._foreach_pow(ns, -group['lr_power'])
-        new_ns = torch._foreach_add(ns, sigmas)
-
-        powers = torch._foreach_pow(new_ns, -group['lr_power'])
-        sigmas = torch._foreach_sub(powers, de_noms)
-        torch._foreach_div_(sigmas, group['lr'])
+        new_ns = torch._foreach_pow(grads, 2)
+        torch._foreach_add_(new_ns, ns)
+        corrections = torch._foreach_pow(ns, -group['lr_power'])
+        de_noms = torch._foreach_pow(new_ns, -group['lr_power'])
+        torch._foreach_sub_(corrections, de_noms)
+        torch._foreach_div_(corrections, group['lr'])
 
         new_zs = torch._foreach_add(zs, grads)
-        torch._foreach_mul_(sigmas, params)
-        torch._foreach_sub_(new_zs, sigmas)
+        torch._foreach_mul_(corrections, params)
+        torch._foreach_add_(new_zs, corrections)
 
-        de_noms = powers
         torch._foreach_add_(de_noms, group['beta'])
         torch._foreach_div_(de_noms, group['lr'])
         torch._foreach_add_(de_noms, group['lambda_2'])

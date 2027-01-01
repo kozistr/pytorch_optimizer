@@ -105,13 +105,13 @@ def projection_foreach(
 
 
 def apply_projection_weight_decay(
-    params: list[torch.Tensor], ratios: list[torch.Tensor], group: ParamGroup
+    params: list[torch.Tensor], ratios: list[torch.Tensor], group: ParamGroup, momentum: float = 0.0
 ) -> None:
     """Apply decoupled decay with the projection ratios."""
     if not group['weight_decouple'] or group['weight_decay'] == 0.0:
         return
 
-    decay = group['weight_decay'] * (1.0 if group['fixed_decay'] else group['lr'])
+    decay = group['weight_decay'] * (1.0 if group['fixed_decay'] else group['lr']) / (1.0 - momentum)
     factors = [1.0 - decay * ratio for ratio in ratios]
     torch._foreach_mul_(params, factors)
 
@@ -223,7 +223,7 @@ class SGDP(BaseOptimizer):
             updates = [buffer.clone() for buffer in buffers]
 
         ratios = projection_foreach(params, grads, updates, group)
-        apply_projection_weight_decay(params, [ratio / (1.0 - momentum) for ratio in ratios], group)
+        apply_projection_weight_decay(params, ratios, group, momentum)
         foreach_add_(params, updates, alpha=-group['lr'])
 
     @torch.no_grad()
