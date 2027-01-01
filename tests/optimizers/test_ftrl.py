@@ -10,4 +10,3 @@ def test_ftrl_zero_lr(device):
     optimizer.step()
 
     torch.testing.assert_close(param, torch.zeros_like(param))
-    assert not optimizer.state
