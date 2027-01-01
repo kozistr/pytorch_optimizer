@@ -22,8 +22,8 @@ def test_hessian_optimizer(optimizer_name):
 
 
 @pytest.mark.parametrize('external', [False, True])
-def test_adahessian_late_gradient(external):
-    active, late = [make_parameter(grad=None) for _ in range(2)]
+def test_adahessian_late_gradient(external, device):
+    active, late = [make_parameter(grad=None, device=device) for _ in range(2)]
     optimizer = build_optimizer('adahessian', [active, late], update_period=2, betas=(0.0, 0.0), lr=0.1)
 
     (active.grad,) = torch.autograd.grad(sphere_loss(active), active, create_graph=True)

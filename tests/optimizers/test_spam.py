@@ -5,10 +5,10 @@ from tests.fixtures import make_parameter
 from tests.utils import build_optimizer
 
 
-def test_spam_optimizer():
-    param = make_parameter(grad=1.0)
-    inactive = make_parameter(grad=None)
-    active = make_parameter((1,), grad=1.0)
+def test_spam_optimizer(device):
+    param = make_parameter(grad=1.0, device=device)
+    inactive = make_parameter(grad=None, device=device)
+    active = make_parameter((1,), grad=1.0, device=device)
     optimizer = build_optimizer(
         'spam', [param, active, inactive], density=0.0, grad_accu_steps=0, update_proj_gap=1, foreach=True
     )

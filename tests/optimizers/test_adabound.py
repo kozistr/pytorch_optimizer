@@ -6,15 +6,15 @@ from tests.fixtures import make_parameter
 from tests.utils import build_optimizer
 
 
-def test_adabound_zero_lr():
-    param = make_parameter(grad=1.0)
+def test_adabound_zero_lr(device):
+    param = make_parameter(grad=1.0, device=device)
     optimizer = build_optimizer('adabound', [param], lr=0.0)
     optimizer.param_groups[0]['lr'] = 1e-3
     optimizer.step()
 
     assert optimizer.base_lrs == [1e-3]
 
-    second = make_parameter(grad=1.0)
+    second = make_parameter(grad=1.0, device=device)
     optimizer.add_param_group({'params': [second], 'lr': 0.1, 'gamma': 1.0, 'final_lr': 0.01})
     optimizer.step()
     optimizer.param_groups[1]['lr'] = 0.01

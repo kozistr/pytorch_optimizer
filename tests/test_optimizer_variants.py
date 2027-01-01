@@ -61,9 +61,9 @@ def test_bf16_master_weight(optimizer_name, device):
         for foreach in ([False, True] if name in FOREACH_OPTIMIZERS else [False])
     ],
 )
-def test_coupled_weight_decay(optimizer_name, options, foreach):
+def test_coupled_weight_decay(optimizer_name, options, foreach, device):
     shape = (2, 3, 2) if optimizer_name == 'adalite' else (2, 2)
-    params = [torch.ones(shape, requires_grad=True) for _ in range(2)]
+    params = [torch.ones(shape, requires_grad=True, device=device) for _ in range(2)]
     config = {**options, 'lr': 0.1, 'weight_decouple': False}
 
     if optimizer_name in FOREACH_OPTIMIZERS:
@@ -82,8 +82,8 @@ def test_coupled_weight_decay(optimizer_name, options, foreach):
     torch.testing.assert_close(params[0], params[1])
 
 
-def test_ftrl_learning_rate_power():
-    param = torch.ones(1, requires_grad=True)
+def test_ftrl_learning_rate_power(device):
+    param = torch.ones(1, requires_grad=True, device=device)
     optimizer = build_optimizer('ftrl', [param], lr=0.1, lr_power=-1.0)
     param.grad = torch.full_like(param, 2.0)
     optimizer.step()
