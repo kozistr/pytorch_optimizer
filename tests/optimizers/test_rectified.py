@@ -12,8 +12,8 @@ def test_rectified_optimizer(optimizer_name):
     parameters = {'n_sma_threshold': 1000, 'degenerated_to_sgd': False}
     if optimizer_name == 'ranger':
         parameters['use_gc'] = False
-    if optimizer_name not in ('radam', 'ranger'):
-        parameters.update({'rectify': True})
+    elif optimizer_name != 'radam':
+        parameters['rectify'] = True
 
     optimizer = build_optimizer(optimizer_name, [param], **parameters)
     optimizer.step()

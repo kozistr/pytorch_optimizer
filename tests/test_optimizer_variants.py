@@ -49,7 +49,7 @@ def test_bf16_master_weight(optimizer_name, device):
             ('kron', {'pre_conditioner_update_probability': 0.0, 'balance_prob': 0.0}),
             ('laprop', {}),
             ('prodigy', {'d0': 0.1}),
-            ('ranger21', {'num_iterations': 10, 'centralize_gradients': False, 'normalize_gradients': False}),
+            ('ranger21', {'centralize_gradients': False, 'normalize_gradients': False}),
             ('sgdp', {}),
         )
         for foreach in ([False, True] if name in FOREACH_OPTIMIZERS else [False])
@@ -62,23 +62,20 @@ def test_bf16_master_weight(optimizer_name, device):
 )
 def test_coupled_weight_decay(optimizer_name, options, foreach, device):
     shape = (2, 3, 2) if optimizer_name == 'adalite' else (2, 2)
-    params = [torch.ones(shape, requires_grad=True, device=device) for _ in range(2)]
-    config = {**options, 'lr': 0.1, 'weight_decouple': False}
+    param = torch.ones(shape, requires_grad=True, device=device)
+    reference = param.detach().clone().requires_grad_()
+    param.grad = torch.full_like(param, -0.05)
+    reference.grad = torch.full_like(reference, 0.05)
 
+    config = {**options, 'lr': 0.1, 'weight_decouple': False}
     if optimizer_name in FOREACH_OPTIMIZERS:
         config['foreach'] = foreach
 
-    optimizers = [
-        build_optimizer(optimizer_name, [p], **config, weight_decay=decay)
-        for p, decay in zip(params, (0.1, 0.0))
-    ]
-    params[0].grad = torch.full_like(params[0], -0.05)
-    params[1].grad = params[0].grad + 0.1 * params[1].detach()
+    groups = [{'params': [param], 'weight_decay': 0.1}, {'params': [reference], 'weight_decay': 0.0}]
+    optimizer = build_optimizer(optimizer_name, groups, **config)
+    optimizer.step()
 
-    for optimizer in optimizers:
-        optimizer.step()
-
-    torch.testing.assert_close(params[0], params[1])
+    torch.testing.assert_close(param, reference)
 
 
 ADANORM_SUPPORTED_OPTIMIZERS: list[tuple[str, dict[str, Any], int]] = [
