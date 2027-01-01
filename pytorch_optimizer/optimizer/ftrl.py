@@ -96,15 +96,15 @@ class FTRL(BaseOptimizer):
         de_noms = torch._foreach_pow(ns, -group['lr_power'])
         new_ns = torch._foreach_add(ns, sigmas)
 
-        sigmas = torch._foreach_pow(new_ns, -group['lr_power'])
-        torch._foreach_sub_(sigmas, de_noms)
+        powers = torch._foreach_pow(new_ns, -group['lr_power'])
+        sigmas = torch._foreach_sub(powers, de_noms)
         torch._foreach_div_(sigmas, group['lr'])
 
         new_zs = torch._foreach_add(zs, grads)
         torch._foreach_mul_(sigmas, params)
         torch._foreach_sub_(new_zs, sigmas)
 
-        de_noms = torch._foreach_sqrt(new_ns)
+        de_noms = powers
         torch._foreach_add_(de_noms, group['beta'])
         torch._foreach_div_(de_noms, group['lr'])
         torch._foreach_add_(de_noms, group['lambda_2'])
@@ -129,6 +129,9 @@ class FTRL(BaseOptimizer):
                 loss = closure()
 
         for group in self.param_groups:
+            if group['lr'] == 0.0:
+                continue
+
             self.init_group(group)
             group['step'] += 1
 
@@ -159,15 +162,14 @@ class FTRL(BaseOptimizer):
                 p, grad, z, n = self.view_as_real(p, grad, z, n)
 
                 sigma = grad.pow(2)
-                de_nom = n.pow(-group['lr_power'])
+                previous_power = n.pow(-group['lr_power'])
                 n.add_(sigma)
 
-                torch.pow(n, -group['lr_power'], out=sigma)
-                sigma.sub_(de_nom).div_(group['lr'])
+                de_nom = n.pow(-group['lr_power'])
+                torch.sub(de_nom, previous_power, out=sigma).div_(group['lr'])
 
                 z.add_(grad).sub_(sigma.mul_(p))
 
-                torch.sqrt(n, out=de_nom)
                 de_nom.add_(group['beta']).div_(group['lr']).add_(group['lambda_2'])
 
                 torch.sign(z, out=p)

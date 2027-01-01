@@ -82,6 +82,18 @@ def test_coupled_weight_decay(optimizer_name, options, foreach):
     torch.testing.assert_close(params[0], params[1])
 
 
+def test_ftrl_learning_rate_power():
+    param = torch.ones(1, requires_grad=True)
+    optimizer = build_optimizer('ftrl', [param], lr=0.1, lr_power=-1.0)
+    param.grad = torch.full_like(param, 2.0)
+    optimizer.step()
+    torch.testing.assert_close(param, torch.full_like(param, 0.95))
+
+    optimizer.param_groups[0]['lr'] = 0.0
+    optimizer.step()
+    torch.testing.assert_close(param, torch.full_like(param, 0.95))
+
+
 ADANORM_SUPPORTED_OPTIMIZERS: list[tuple[str, dict[str, Any], int]] = [
     ('adabelief', {'lr': 5e-1, 'weight_decay': 1e-3}, 10),
     ('adamp', {'lr': 5e-1, 'weight_decay': 1e-3}, 5),
