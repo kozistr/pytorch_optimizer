@@ -50,7 +50,7 @@ def get_chebyshev_perm_steps(num_epochs: int) -> np.ndarray:
         raise IndexError('num_epochs must be positive')
 
     steps: np.ndarray = get_chebyshev_steps(num_epochs)
-    perm: np.ndarray = get_chebyshev_permutation(num_epochs - 2)
+    perm: np.ndarray = get_chebyshev_permutation(num_epochs)
     return steps[perm[perm < num_epochs]]
 
 
