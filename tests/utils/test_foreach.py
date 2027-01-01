@@ -9,6 +9,25 @@ from pytorch_optimizer.optimizer.utils.foreach import (
     has_foreach_support,
 )
 from tests.fixtures import make_parameter
+from tests.utils import build_optimizer
+from tests.utils.distributed import run_distributed
+
+
+def _check_sharded_updates(_rank):
+    dtensor = pytest.importorskip('torch.distributed.tensor')
+    mesh = torch.distributed.device_mesh.init_device_mesh('cpu', (2,))
+    for name in ('adan', 'adopt'):
+        reference = make_parameter((3, 2), grad=None)
+        param = dtensor.distribute_tensor(reference.detach().clone(), mesh, [dtensor.Shard(0)]).requires_grad_()
+        optimizer = build_optimizer(name, [param], foreach=True)
+        expected = build_optimizer(name, [reference], foreach=False)
+
+        for scale in (1.0, -4.0):
+            reference.grad = torch.arange(1.0, 7.0).reshape_as(reference) * scale
+            param.grad = dtensor.distribute_tensor(reference.grad, mesh, param.placements)
+            optimizer.step()
+            expected.step()
+            torch.testing.assert_close(param.full_tensor(), reference)
 
 
 class TestHasForeachSupport:
@@ -71,6 +90,11 @@ class TestGroupTensorsByDeviceAndDtype:
 
 
 class TestForeachOperations:
+    @pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason='Gloo is unavailable')
+    def test_sharded_updates(self, tmp_path):
+        pytest.importorskip('torch.distributed.tensor')
+        run_distributed(_check_sharded_updates, tmp_path / 'store')
+
     def test_tensor_weight_lerp(self):
         param = make_parameter((2,), dtype=torch.bfloat16, requires_grad=False)
         param.copy_(torch.tensor([1.0, 3.0]))

@@ -131,8 +131,8 @@ class ADOPT(BaseOptimizer):
         if clip is not None:
             lower = [-clip] * len(normed_grads) if isinstance(clip, torch.Tensor) else -clip
             upper = [clip] * len(normed_grads) if isinstance(clip, torch.Tensor) else clip
-            torch._foreach_maximum_(normed_grads, lower)
-            torch._foreach_minimum_(normed_grads, upper)
+            torch._foreach_clamp_min_(normed_grads, lower)
+            torch._foreach_clamp_max_(normed_grads, upper)
 
         torch._foreach_lerp_(exp_avgs, normed_grads, weight=1.0 - beta1)
 

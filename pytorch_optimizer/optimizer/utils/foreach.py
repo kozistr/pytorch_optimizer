@@ -5,6 +5,7 @@ import torch
 from torch.utils._foreach_utils import _group_tensors_by_device_and_dtype
 
 from pytorch_optimizer.base.compatibility import TORCH_VERSION_AT_LEAST_2_8
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 def has_foreach_support(tensors: list[torch.Tensor]) -> bool:
@@ -147,6 +148,16 @@ def compile_foreach_step(step: Callable, compile_kwargs: dict | None = None) -> 
         return compiled_step(group, params, *args)
 
     return update
+
+
+def foreach_copy_(tensors: list[torch.Tensor], sources: list[torch.Tensor]) -> None:
+    """Copy aligned tensors individually when DTensor lacks a foreach copy strategy."""
+    if has_dtensor and any(isinstance(tensor, DTensor) for tensor in tensors):
+        for tensor, source in zip(tensors, sources):
+            tensor.copy_(source)
+        return
+
+    torch._foreach_copy_(tensors, sources)
 
 
 def foreach_addcdiv_(

@@ -3,7 +3,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_copy_, group_tensors_by_device_and_dtype
 
 
 class LARS(BaseOptimizer):
@@ -117,7 +117,7 @@ class LARS(BaseOptimizer):
             if group['nesterov']:
                 torch._foreach_add_(grads, momentum_buffers, alpha=group['momentum'])
             else:
-                torch._foreach_copy_(grads, momentum_buffers)
+                foreach_copy_(grads, momentum_buffers)
 
         foreach_add_(params, grads, alpha=-group['lr'])
 

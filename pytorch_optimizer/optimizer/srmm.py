@@ -3,7 +3,12 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_lerp_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import (
+    foreach_add_,
+    foreach_copy_,
+    foreach_lerp_,
+    group_tensors_by_device_and_dtype,
+)
 
 
 class SRMM(BaseOptimizer):
@@ -83,7 +88,7 @@ class SRMM(BaseOptimizer):
         foreach_lerp_(mov_avg_grads, grads, weight=w_t)
         foreach_lerp_(mov_avg_params, params, weight=w_t)
         foreach_add_(mov_avg_params, mov_avg_grads, alpha=-group['lr'])
-        torch._foreach_copy_(params, mov_avg_params)
+        foreach_copy_(params, mov_avg_params)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:

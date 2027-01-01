@@ -6,7 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_copy_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.matrix import zero_power_via_newton_schulz_5
 
 MARS_TYPE = Literal['adamw', 'lion', 'shampoo']
@@ -247,7 +247,7 @@ class MARS(BaseOptimizer):
             torch._foreach_div_(updates, de_noms)
 
         foreach_add_(params, updates, alpha=-group['lr'])
-        torch._foreach_copy_(state['last_grad'], grads)
+        foreach_copy_(state['last_grad'], grads)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:

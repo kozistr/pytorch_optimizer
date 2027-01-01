@@ -7,6 +7,7 @@ from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
+    foreach_copy_,
     foreach_lerp_,
     foreach_scalar_div_,
     group_tensors_by_device_and_dtype,
@@ -274,7 +275,7 @@ class SGDW(BaseOptimizer):
             new_buffers = [buf for buf, first in zip(buffers, first_steps) if first]
             new_grads = [grad for grad, first in zip(grads, first_steps) if first]
             if new_buffers:
-                torch._foreach_copy_(new_buffers, new_grads)
+                foreach_copy_(new_buffers, new_grads)
 
             existing_buffers = [buf for buf, first in zip(buffers, first_steps) if not first]
             existing_grads = [grad for grad, first in zip(grads, first_steps) if not first]

@@ -6,7 +6,11 @@ from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
-from pytorch_optimizer.optimizer.utils.foreach import foreach_addcdiv_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import (
+    foreach_addcdiv_,
+    foreach_copy_,
+    group_tensors_by_device_and_dtype,
+)
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 
 
@@ -163,7 +167,7 @@ class Adan(BaseOptimizer):
         if group['weight_decay'] != 0.0 and not group['weight_decouple']:
             torch._foreach_div_(params, 1.0 + lr * group['weight_decay'])
 
-        torch._foreach_copy_(prev_grads, grads)
+        foreach_copy_(prev_grads, grads)
         torch._foreach_neg_(prev_grads)
 
     def _step_per_param(self, group: ParamGroup, clip_global_grad_norm: torch.Tensor | float) -> None:
