@@ -193,6 +193,7 @@ class TestMaximize:
     )
     def test_maximize(self, optimizer_name, foreach, wrap_magma, device):
         shape = (2, 2, 1) if optimizer_name == 'splus' else (2, 2)
+        dtype = torch.float64 if optimizer_name == 'fadam' else torch.float32
         shapes = [shape]
         options = GRADIENT_OPTIONS.get(optimizer_name, {}).copy()
         iterations = 2 if optimizer_name in ('adan', 'dadaptadan') else 1
@@ -219,7 +220,7 @@ class TestMaximize:
             options['lr'] = 0.1
 
         params = [
-            [torch.full(shape, 2.0, requires_grad=True, device=device) for shape in shapes]
+            [torch.full(shape, 2.0, requires_grad=True, device=device, dtype=dtype) for shape in shapes]
             for _ in range(2)
         ]
         for side, maximize in zip(params, (True, False)):

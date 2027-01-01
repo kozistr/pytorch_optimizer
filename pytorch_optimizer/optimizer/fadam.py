@@ -137,7 +137,10 @@ class FAdam(BaseOptimizer):
         updates = torch._foreach_div(grads, bases)
         divisors = [(update.square().mean().sqrt_() / group['clip']).clamp_min_(1) for update in updates]
         torch._foreach_div_(updates, divisors)
-        torch._foreach_lerp_(momenta, updates, weight=1.0 - group['betas'][0])
+        torch._foreach_lerp_(
+            momenta, [update.to(momentum.dtype) for update, momentum in zip(updates, momenta)],
+            weight=1.0 - group['betas'][0],
+        )
 
         updates = torch._foreach_div(params, bases)
         divisors = [(update.square().mean().sqrt_() / group['clip']).clamp_min_(1) for update in updates]
@@ -197,7 +200,7 @@ class FAdam(BaseOptimizer):
                 divisor = (rms / group['clip']).clamp_min_(1)
                 update.div_(divisor)
 
-                momentum.lerp_(update, weight=1.0 - beta1)
+                momentum.lerp_(update.to(momentum.dtype), weight=1.0 - beta1)
 
                 torch.div(p, fim_base, out=update)
 
