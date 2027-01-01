@@ -72,15 +72,6 @@ def projection_foreach(
     group: ParamGroup,
 ) -> list[torch.Tensor]:
     """Project updates with device-side channel and layer selection."""
-    compiling = torch._dynamo.is_compiling()  # ty: ignore[deprecated]
-    if params[0].device.type == 'cpu' and not compiling:
-        # Eager CPU updates can skip the layer projection when the channel test succeeds.
-        return [
-            p.new_tensor(projection(p, grad, update, group['delta'], group['wd_ratio'], group['eps'])[1])
-            if p.ndim > 1 else p.new_ones(())
-            for p, grad, update in zip(params, grads, updates)
-        ]
-
     ratios = []
 
     for p, grad, update in zip(params, grads, updates):
