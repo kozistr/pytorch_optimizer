@@ -69,10 +69,24 @@ class AdaBound(BaseOptimizer):
 
         super().__init__(params, defaults)
 
-        self.base_lrs: list[float] = [group['lr'] for group in self.param_groups]
-
     def __str__(self) -> str:
         return 'AdaBound'
+
+    @property
+    def base_lrs(self) -> list[float]:
+        return [group['base_lr'] for group in self.param_groups]
+
+    def add_param_group(self, param_group: ParamGroup) -> None:
+        super().add_param_group(param_group)
+        group = self.param_groups[-1]
+        lr = group['lr']
+        group.setdefault('base_lr', lr.clone() if isinstance(lr, torch.Tensor) else lr)
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        base_lrs = self.base_lrs
+        super().load_state_dict(state_dict)
+        for group, base_lr in zip(self.param_groups, base_lrs):
+            group.setdefault('base_lr', group.get('initial_lr', base_lr))
 
     def init_group(self, group: ParamGroup, **kwargs) -> None:
         if 'step' not in group:
@@ -191,13 +205,14 @@ class AdaBound(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
-        for group_index, group in enumerate(self.param_groups):
+        for group in self.param_groups:
             self.init_group(group)
             group['step'] += 1
 
-            base_lr = self.base_lrs[group_index]
+            base_lr = group['base_lr']
             if base_lr == 0.0 and group['lr'] > 0.0:
-                base_lr = self.base_lrs[group_index] = group['lr']
+                lr = group['lr']
+                base_lr = group['base_lr'] = lr.clone() if isinstance(lr, torch.Tensor) else lr
 
             beta1, beta2 = group['betas']
 
