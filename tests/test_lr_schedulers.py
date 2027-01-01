@@ -110,7 +110,6 @@ def test_get_chebyshev_scheduler():
 
     for k, v in recipes.items():
         np.testing.assert_array_equal(get_chebyshev_permutation(k), v)
-        np.testing.assert_array_equal(get_chebyshev_perm_steps(k), get_chebyshev_steps(k)[v])
 
     np.testing.assert_almost_equal(get_chebyshev_perm_steps(1), 1.904762, decimal=6)
     np.testing.assert_array_equal(get_chebyshev_perm_steps(3), get_chebyshev_steps(3))

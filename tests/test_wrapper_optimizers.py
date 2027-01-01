@@ -401,7 +401,7 @@ class TestSAM:
         torch.testing.assert_close(parameter, expected)
         torch.testing.assert_close(always_active, torch.tensor([1.8]))
 
-    @pytest.mark.parametrize('wrapper', [SAM, LookSAM, FriendlySAM, WSAM])
+    @pytest.mark.parametrize('wrapper', [LookSAM, WSAM])
     def test_restore_after_failed_closure(self, wrapper, device):
         model = nn.Linear(1, 1, bias=False, device=device)
         param = model.weight

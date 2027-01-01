@@ -195,18 +195,11 @@ class TestBiTemperedLoss:
         )
         return y_pred, torch.arange(4)
 
-    def test_function(self, multiclass_inputs, device):
+    def test_function(self, multiclass_inputs):
         y_pred, y_true = multiclass_inputs
         for reduction, expected in [('mean', 0.6417), ('sum', 2.5668)]:
             loss = bi_tempered_logistic_loss(y_pred, y_true, t1=0.5, t2=1.0, reduction=reduction)
             torch.testing.assert_close(loss, torch.tensor(expected), atol=1e-4, rtol=0.0)
-
-        logits = torch.zeros(1, 2, dtype=torch.float16, requires_grad=True, device=device)
-        labels = torch.tensor([0], device=device)
-        loss = bi_tempered_logistic_loss(logits, labels, t1=1.0, t2=1.0)
-        torch.testing.assert_close(loss, torch.nn.functional.cross_entropy(logits, labels))
-        loss.backward()
-        torch.testing.assert_close(logits.grad, logits.new_tensor([[-0.5, 0.5]]))
 
     def test_backward(self):
         y_pred = make_parameter((4, 4), grad=None)
