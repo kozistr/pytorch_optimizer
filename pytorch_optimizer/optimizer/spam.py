@@ -176,6 +176,10 @@ class SPAM(BaseOptimizer):
         """
         new_mask: torch.Tensor = torch.rand_like(p) < self.density
 
+        state = self.state[p]
+        if 'exp_avg' not in state:
+            return new_mask
+
         exp_avg = torch.zeros_like(p[new_mask])
         exp_avg_sq = torch.zeros_like(p[new_mask])
 
@@ -183,7 +187,6 @@ class SPAM(BaseOptimizer):
         new_intersection_indices = intersection_mask[new_mask]
         old_intersection_indices = intersection_mask[old_mask]
 
-        state = self.state[p]
         exp_avg[new_intersection_indices] = state['exp_avg'][old_intersection_indices]
         exp_avg_sq[new_intersection_indices] = state['exp_avg_sq'][old_intersection_indices]
 
