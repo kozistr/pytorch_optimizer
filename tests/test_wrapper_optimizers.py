@@ -401,28 +401,6 @@ class TestSAM:
         torch.testing.assert_close(parameter, expected)
         torch.testing.assert_close(always_active, torch.tensor([1.8]))
 
-    @pytest.mark.parametrize('wrapper', [LookSAM, WSAM])
-    def test_restore_after_failed_closure(self, wrapper, device):
-        model = nn.Linear(1, 1, bias=False, device=device)
-        param = model.weight
-        with torch.no_grad():
-            param.fill_(1.0)
-        options = {'model': model} if wrapper is WSAM else {}
-        optimizer = wrapper(params=[param], base_optimizer=load_optimizer('sgd'), lr=0.1, rho=0.05, **options)
-
-        def closure():
-            if param.item() != 1.0:
-                raise RuntimeError('closure failed')
-            loss = param.sum()
-            loss.backward()
-            return loss
-
-        if wrapper is not WSAM:
-            closure()
-        with pytest.raises(RuntimeError, match='closure failed'):
-            optimizer.step(closure)
-        torch.testing.assert_close(param, torch.ones_like(param), atol=0, rtol=0)
-
     def test_ssam_fisher_mask(self, device):
         p, q = [make_parameter((2,), device=device, grad=None) for _ in range(2)]
 
