@@ -18,5 +18,6 @@ def test_compiled_adamwsn_coupled_decay(device):
     optimizer._compile_foreach({'fullgraph': True})
     optimizer.step()
 
-    torch.testing.assert_close(optimizer.state[param]['exp_avg'], torch.full_like(param, 0.02), rtol=0.0, atol=0.0)
-    torch.testing.assert_close(param.grad, torch.full_like(param, 0.205), rtol=0.0, atol=0.0)
+    expected_grad = torch.full_like(param, 0.205)
+    torch.testing.assert_close(optimizer.state[param]['exp_avg'], expected_grad * 0.1, rtol=0.0, atol=0.0)
+    torch.testing.assert_close(param.grad, expected_grad, rtol=0.0, atol=0.0)

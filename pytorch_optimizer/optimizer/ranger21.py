@@ -229,6 +229,9 @@ class Ranger21(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        if not group['weight_decouple']:
+            self.apply_weight_decay_foreach(params, grads, group['lr'], group['weight_decay'], False, False)
+
         for p, grad in zip(params, grads):
             grad.copy_(agc(p, grad, self.agc_eps, self.agc_clipping_value))
             self._preprocess_gradient(grad)
@@ -255,6 +258,8 @@ class Ranger21(BaseOptimizer):
             sums = []
             for p, grad, variance in zip(params, grads, state_dict['variance_ma']):
                 self.maximize_gradient(grad, maximize=self.maximize)
+                if not group['weight_decouple']:
+                    self.apply_weight_decay(p, grad, group['lr'], group['weight_decay'], False, False)
                 grad.copy_(agc(p, grad, self.agc_eps, self.agc_clipping_value))
                 self._preprocess_gradient(grad)
                 variance.mul_(group['betas'][1]).addcmul_(grad, grad, value=1.0 - group['betas'][1])

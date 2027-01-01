@@ -213,6 +213,10 @@ class MARS(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        self.apply_weight_decay_foreach(
+            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
+        )
+
         corrections = grads
         if mixed:
             corrections = torch._foreach_sub(grads, state['last_grad'])
@@ -242,9 +246,6 @@ class MARS(BaseOptimizer):
             torch._foreach_mul_(de_noms, bias_correction1)
             torch._foreach_div_(updates, de_noms)
 
-        self.apply_weight_decay_foreach(
-            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
-        )
         foreach_add_(params, updates, alpha=-group['lr'])
         torch._foreach_copy_(state['last_grad'], grads)
 
@@ -314,6 +315,17 @@ class MARS(BaseOptimizer):
                     group['lr'] if group['optimize_1d'] or is_grad_2d else group['lr'] * group['lr_1d_factor']
                 )
 
+                self.apply_weight_decay(
+                    p,
+                    grad,
+                    lr=step_size,
+                    weight_decay=(
+                        group['weight_decay'] if group['optimize_1d'] or is_grad_2d else group['weight_decay_1d']
+                    ),
+                    weight_decouple=group['weight_decouple'],
+                    fixed_decay=group['fixed_decay'],
+                )
+
                 if group['optimize_1d'] or is_grad_2d:
                     update = self.optimize_mixed(
                         grad,
@@ -342,17 +354,6 @@ class MARS(BaseOptimizer):
                         group.get('cautious'),
                         group['eps'],
                     )
-
-                self.apply_weight_decay(
-                    p,
-                    grad,
-                    lr=step_size,
-                    weight_decay=(
-                        group['weight_decay'] if group['optimize_1d'] or is_grad_2d else group['weight_decay_1d']
-                    ),
-                    weight_decouple=group['weight_decouple'],
-                    fixed_decay=group['fixed_decay'],
-                )
 
                 p.add_(update, alpha=-step_size)
 

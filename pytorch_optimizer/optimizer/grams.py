@@ -92,6 +92,10 @@ class Grams(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        self.apply_weight_decay_foreach(
+            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], fixed_decay=False
+        )
+
         torch._foreach_lerp_(exp_avgs, grads, weight=1.0 - beta1)
         torch._foreach_mul_(exp_avg_sqs, beta2)
         torch._foreach_addcmul_(exp_avg_sqs, grads, grads, value=1.0 - beta2)
@@ -104,10 +108,6 @@ class Grams(BaseOptimizer):
         torch._foreach_div_(updates, de_noms)
         torch._foreach_abs_(updates)
         torch._foreach_mul_(updates, torch._foreach_sign(grads))
-
-        self.apply_weight_decay_foreach(
-            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], fixed_decay=False
-        )
 
         foreach_add_(params, updates, alpha=-group['lr'])
 
@@ -152,13 +152,6 @@ class Grams(BaseOptimizer):
 
                 p, grad, exp_avg, exp_avg_sq = self.view_as_real(p, grad, exp_avg, exp_avg_sq)
 
-                exp_avg.lerp_(grad, weight=1.0 - beta1)
-                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
-
-                de_nom = exp_avg_sq.sqrt().div_(bias_correction2_sq).add_(group['eps'])
-                update = exp_avg.div(bias_correction1).div_(de_nom)
-                update.abs_().mul_(grad.sign())
-
                 self.apply_weight_decay(
                     p,
                     grad=grad,
@@ -167,6 +160,13 @@ class Grams(BaseOptimizer):
                     weight_decouple=group['weight_decouple'],
                     fixed_decay=False,
                 )
+
+                exp_avg.lerp_(grad, weight=1.0 - beta1)
+                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
+
+                de_nom = exp_avg_sq.sqrt().div_(bias_correction2_sq).add_(group['eps'])
+                update = exp_avg.div(bias_correction1).div_(de_nom)
+                update.abs_().mul_(grad.sign())
 
                 p.add_(update, alpha=-group['lr'])
 

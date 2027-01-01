@@ -91,6 +91,8 @@ class TAM(BaseOptimizer):
                 state['s'] = torch.zeros_like(grad)
                 state['momentum_buffer'] = grad.clone()
                 self.maximize_gradient(state['momentum_buffer'], maximize=self.maximize)
+                if not group['weight_decouple']:
+                    state['momentum_buffer'].add_(p, alpha=group['weight_decay'])
 
     def _step_foreach(
         self,
@@ -104,6 +106,10 @@ class TAM(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        self.apply_weight_decay_foreach(
+            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
+        )
+
         correlations = _get_alignment_foreach(buffers, grads)
         torch._foreach_lerp_(ss, correlations, weight=1.0 - group['decay_rate'])
         ds = torch._foreach_add(ss, 1.0)
@@ -115,9 +121,6 @@ class TAM(BaseOptimizer):
         torch._foreach_mul_(buffers, momentum)
         torch._foreach_add_(buffers, ds)
 
-        self.apply_weight_decay_foreach(
-            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
-        )
         foreach_add_(params, buffers, alpha=-group['lr'])
 
     @torch.no_grad()
@@ -154,13 +157,6 @@ class TAM(BaseOptimizer):
 
                 s, momentum_buffer = state['s'], state['momentum_buffer']
 
-                corr = normalize(momentum_buffer, p=2.0, dim=0).mul_(normalize(grad, p=2.0, dim=0))
-                s.lerp_(corr, weight=1.0 - decay_rate)
-
-                d = ((1.0 + s) / 2.0).add_(group['eps']).mul_(grad)
-
-                momentum_buffer.mul_(momentum).add_(d)
-
                 self.apply_weight_decay(
                     p,
                     grad,
@@ -169,6 +165,13 @@ class TAM(BaseOptimizer):
                     group['weight_decouple'],
                     group['fixed_decay'],
                 )
+
+                corr = normalize(momentum_buffer, p=2.0, dim=0).mul_(normalize(grad, p=2.0, dim=0))
+                s.lerp_(corr, weight=1.0 - decay_rate)
+
+                d = ((1.0 + s) / 2.0).add_(group['eps']).mul_(grad)
+
+                momentum_buffer.mul_(momentum).add_(d)
 
                 p.add_(momentum_buffer, alpha=-group['lr'])
 

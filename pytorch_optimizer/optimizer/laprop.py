@@ -107,10 +107,9 @@ class LaProp(BaseOptimizer):
             state['exp_avg_lr_1'] = state['exp_avg_lr_1'] * beta1 + (1.0 - beta1) * lr
             state['exp_avg_lr_2'] = state['exp_avg_lr_2'] * beta2 + (1.0 - beta2)
             if isinstance(lr, torch.Tensor):
-                bias_correction1 = torch.where(lr != 0.0, state['exp_avg_lr_1'] / lr, 1.0)
+                step_sizes.append(torch.where(lr != 0.0, -lr / state['exp_avg_lr_1'], 0.0))
             else:
-                bias_correction1 = state['exp_avg_lr_1'] / lr if lr != 0.0 else 1.0
-            step_sizes.append(-1.0 / bias_correction1)
+                step_sizes.append(-lr / state['exp_avg_lr_1'] if lr != 0.0 else 0.0)
 
         if all(isinstance(value, float) for value in step_sizes):
             return torch.tensor(step_sizes, dtype=torch.float32, device=params[0].device)
@@ -135,6 +134,9 @@ class LaProp(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        if not group['weight_decouple']:
+            self.apply_weight_decay_foreach(params, grads, group['lr'], group['weight_decay'], False, False)
+
         torch._foreach_mul_(exp_avg_sqs, beta2)
         torch._foreach_addcmul_(exp_avg_sqs, grads, grads, value=1.0 - beta2)
 
@@ -155,9 +157,10 @@ class LaProp(BaseOptimizer):
 
         torch._foreach_addcmul_(params, exp_avgs, step_sizes.unbind())
 
-        self.apply_weight_decay_foreach(
-            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
-        )
+        if group['weight_decouple']:
+            self.apply_weight_decay_foreach(
+                params, grads, group['lr'], group['weight_decay'], True, group['fixed_decay']
+            )
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -209,13 +212,15 @@ class LaProp(BaseOptimizer):
                     p, grad, exp_avg, exp_avg_sq, exp_mean_avg_beta2
                 )
 
+                if not group['weight_decouple']:
+                    self.apply_weight_decay(p, grad, group['lr'], group['weight_decay'], False, False)
+
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
 
                 state['exp_avg_lr_1'] = state['exp_avg_lr_1'] * beta1 + (1.0 - beta1) * group['lr']
                 state['exp_avg_lr_2'] = state['exp_avg_lr_2'] * beta2 + (1.0 - beta2)
 
-                bias_correction1: float = state['exp_avg_lr_1'] / group['lr'] if group['lr'] != 0.0 else 1.0
-                step_size: float = 1.0 / bias_correction1
+                step_size: float = group['lr'] / state['exp_avg_lr_1'] if group['lr'] != 0.0 else 0.0
 
                 second_moment = exp_avg_sq
                 if group['centered']:
@@ -243,7 +248,7 @@ class LaProp(BaseOptimizer):
 
                 self.apply_weight_decay(
                     p=p,
-                    grad=grad,
+                    grad=None,
                     lr=group['lr'],
                     weight_decay=group['weight_decay'],
                     weight_decouple=group['weight_decouple'],

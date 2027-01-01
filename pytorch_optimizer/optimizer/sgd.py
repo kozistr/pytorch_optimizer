@@ -716,6 +716,8 @@ class SGDSaI(BaseOptimizer):
                 state['momentum_buffer'] = torch.zeros_like(p)
 
             if 'gsnr' not in state:
+                if not group['weight_decouple'] and group['weight_decay'] > 0.0:
+                    grad = (-grad if self.maximize else grad).add(p, alpha=group['weight_decay'])
                 sigma = grad.std().nan_to_num_() if grad.ndim > 1 and grad.size(0) != 1 else 0
                 grad_norm = grad.norm()
                 state['gsnr'] = grad_norm / (sigma + group['eps']) if sigma != 0.0 else grad_norm
@@ -730,15 +732,16 @@ class SGDSaI(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        self.apply_weight_decay_foreach(
+            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], False
+        )
+
         if group['momentum'] > 0.0:
             buffers = state['momentum_buffer']
             torch._foreach_lerp_(buffers, grads, weight=1.0 - group['momentum'])
         else:
             buffers = grads
 
-        self.apply_weight_decay_foreach(
-            params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], False
-        )
         updates = torch._foreach_mul(buffers, state['gsnr'])
         foreach_add_(params, updates, alpha=-group['lr'])
 
@@ -772,12 +775,6 @@ class SGDSaI(BaseOptimizer):
 
                 state = self.state[p]
 
-                if momentum > 0.0:
-                    buf = state['momentum_buffer']
-                    buf.lerp_(grad, weight=1.0 - momentum)
-                else:
-                    buf = grad
-
                 self.apply_weight_decay(
                     p,
                     grad=grad,
@@ -786,6 +783,12 @@ class SGDSaI(BaseOptimizer):
                     weight_decouple=group['weight_decouple'],
                     fixed_decay=False,
                 )
+
+                if momentum > 0.0:
+                    buf = state['momentum_buffer']
+                    buf.lerp_(grad, weight=1.0 - momentum)
+                else:
+                    buf = grad
 
                 p.add_(buf, alpha=-group['lr'] * state['gsnr'])
 

@@ -43,9 +43,20 @@ def test_bf16_master_weight(optimizer_name, device):
         (name, options, foreach)
         for name, options in (
             ('adalite', {}),
+            ('adamp', {}),
+            ('adamwsn', {'sn': True}),
             ('apollo', {}),
+            ('grams', {}),
             ('kron', {'pre_conditioner_update_probability': 0.0, 'balance_prob': 0.0}),
+            ('lamb', {'rectify': True, 'degenerated_to_sgd': True}),
+            ('laprop', {}),
+            ('mars', {}),
             ('prodigy', {'d0': 0.1}),
+            ('radam', {'degenerated_to_sgd': True}),
+            ('ranger21', {'num_iterations': 10, 'centralize_gradients': False, 'normalize_gradients': False}),
+            ('sgdp', {}),
+            ('sgdsai', {}),
+            ('tam', {}),
         )
         for foreach in ([False, True] if name in FOREACH_OPTIMIZERS else [False])
     ],
