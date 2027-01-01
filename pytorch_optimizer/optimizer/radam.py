@@ -107,13 +107,13 @@ class RAdam(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
-        if group['weight_decouple'] and apply_update:
+        if apply_update or not group['weight_decouple']:
             self.apply_weight_decay_foreach(
                 params=params,
                 grads=grads,
                 lr=group['lr'],
                 weight_decay=group['weight_decay'],
-                weight_decouple=True,
+                weight_decouple=group['weight_decouple'],
                 fixed_decay=group['fixed_decay'],
             )
 
@@ -147,10 +147,10 @@ class RAdam(BaseOptimizer):
 
             p, grad, exp_avg, exp_avg_sq = self.view_as_real(p, grad, exp_avg, exp_avg_sq)
 
-            if step_size > 0 or n_sma >= self.n_sma_threshold:
+            if step_size > 0 or n_sma >= self.n_sma_threshold or not group['weight_decouple']:
                 self.apply_weight_decay(
                     p=p,
-                    grad=None,
+                    grad=grad,
                     lr=group['lr'],
                     weight_decay=group['weight_decay'],
                     weight_decouple=group['weight_decouple'],

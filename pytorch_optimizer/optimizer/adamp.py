@@ -13,12 +13,12 @@ from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensor
 
 def channel_view(x: torch.Tensor) -> torch.Tensor:
     """Flatten a tensor to one row per output channel."""
-    return x.view(x.size()[0], -1)
+    return x.reshape(x.size(0), -1)
 
 
 def layer_view(x: torch.Tensor) -> torch.Tensor:
     """Flatten a tensor to a single row."""
-    return x.view(1, -1)
+    return x.reshape(1, -1)
 
 
 def cosine_similarity_by_view(
@@ -105,18 +105,15 @@ def projection_foreach(
 
 
 def apply_projection_weight_decay(
-    params: list[torch.Tensor], grads: list[torch.Tensor], ratios: list[torch.Tensor], group: ParamGroup
+    params: list[torch.Tensor], ratios: list[torch.Tensor], group: ParamGroup, momentum: float = 0.0
 ) -> None:
-    """Apply weight decay after projected updates have been formed."""
-    if group['weight_decay'] == 0.0:
+    """Apply decoupled decay with the projection ratios."""
+    if not group['weight_decouple'] or group['weight_decay'] == 0.0:
         return
 
-    if group['weight_decouple']:
-        decay = group['weight_decay'] * (1.0 if group['fixed_decay'] else group['lr'])
-        factors = [1.0 - decay * ratio for ratio in ratios]
-        torch._foreach_mul_(params, factors)
-    else:
-        torch._foreach_add_(grads, params, alpha=group['weight_decay'])
+    decay = group['weight_decay'] * (1.0 if group['fixed_decay'] else group['lr']) / (1.0 - momentum)
+    factors = [1.0 - decay * ratio for ratio in ratios]
+    torch._foreach_mul_(params, factors)
 
 
 class SGDP(BaseOptimizer):
@@ -213,6 +210,9 @@ class SGDP(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        if not group['weight_decouple']:
+            self.apply_weight_decay_foreach(params, grads, group['lr'], group['weight_decay'], False, False)
+
         torch._foreach_mul_(buffers, momentum)
         torch._foreach_add_(buffers, grads, alpha=1.0 - group['dampening'])
 
@@ -223,7 +223,7 @@ class SGDP(BaseOptimizer):
             updates = [buffer.clone() for buffer in buffers]
 
         ratios = projection_foreach(params, grads, updates, group)
-        apply_projection_weight_decay(params, grads, [ratio / (1.0 - momentum) for ratio in ratios], group)
+        apply_projection_weight_decay(params, ratios, group, momentum)
         foreach_add_(params, updates, alpha=-group['lr'])
 
     @torch.no_grad()
@@ -261,6 +261,9 @@ class SGDP(BaseOptimizer):
 
                 p, grad, buf = self.view_as_real(p, grad, buf)
 
+                if not group['weight_decouple']:
+                    self.apply_weight_decay(p, grad, group['lr'], group['weight_decay'], False, False)
+
                 buf.mul_(momentum).add_(grad, alpha=1.0 - group['dampening'])
 
                 d_p = buf.mul(momentum).add_(grad) if group['nesterov'] else buf.clone()
@@ -278,7 +281,7 @@ class SGDP(BaseOptimizer):
 
                 self.apply_weight_decay(
                     p=p,
-                    grad=grad,
+                    grad=None,
                     lr=group['lr'],
                     weight_decay=group['weight_decay'],
                     weight_decouple=group['weight_decouple'],
@@ -396,6 +399,9 @@ class AdamP(BaseOptimizer):
             for grad in grads:
                 centralize_gradient(grad, gc_conv_only=False)
 
+        if not group['weight_decouple']:
+            self.apply_weight_decay_foreach(params, grads, group['lr'], group['weight_decay'], False, False)
+
         torch._foreach_lerp_(exp_avgs, grads, weight=1.0 - beta1)
         torch._foreach_mul_(exp_avg_sqs, beta2)
         torch._foreach_addcmul_(exp_avg_sqs, grads, grads, value=1.0 - beta2)
@@ -421,7 +427,7 @@ class AdamP(BaseOptimizer):
             updates = torch._foreach_mul(inv_de_noms, exp_avgs)
 
         ratios = projection_foreach(params, grads, updates, group)
-        apply_projection_weight_decay(params, grads, ratios, group)
+        apply_projection_weight_decay(params, ratios, group)
         foreach_add_(params, updates, alpha=-step_size)
 
     @torch.no_grad()
@@ -476,6 +482,9 @@ class AdamP(BaseOptimizer):
                 if group.get('use_gc'):
                     centralize_gradient(grad, gc_conv_only=False)
 
+                if not group['weight_decouple']:
+                    self.apply_weight_decay(p, grad, group['lr'], group['weight_decay'], False, False)
+
                 s_grad = self.get_adanorm_gradient(
                     grad=grad,
                     adanorm=group.get('adanorm', False),
@@ -512,7 +521,7 @@ class AdamP(BaseOptimizer):
 
                 self.apply_weight_decay(
                     p=p,
-                    grad=grad,
+                    grad=None,
                     lr=group['lr'],
                     weight_decay=group['weight_decay'],
                     weight_decouple=group['weight_decouple'],

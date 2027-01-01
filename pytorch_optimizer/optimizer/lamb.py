@@ -223,6 +223,9 @@ class Lamb(BaseOptimizer):
 
         p, grad, exp_avg, exp_avg_sq = self.view_as_real(p, grad, exp_avg, exp_avg_sq)
 
+        if group['rectify'] and not group['weight_decouple']:
+            self.apply_weight_decay(p, grad, group['lr'], group['weight_decay'], False, False)
+
         s_grad = self.get_adanorm_gradient(
             grad=grad,
             adanorm=group.get('adanorm', False),

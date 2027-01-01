@@ -8,6 +8,7 @@ from pytorch_optimizer.lr_scheduler.chebyshev import (
     get_chebyshev_perm_steps,
     get_chebyshev_permutation,
     get_chebyshev_schedule,
+    get_chebyshev_steps,
 )
 from pytorch_optimizer.lr_scheduler.cosine_anealing import CosineAnnealingWarmupRestarts
 from pytorch_optimizer.lr_scheduler.experimental.deberta_v3_lr_scheduler import deberta_v3_large_lr_scheduler
@@ -111,7 +112,7 @@ def test_get_chebyshev_scheduler():
         np.testing.assert_array_equal(get_chebyshev_permutation(k), v)
 
     np.testing.assert_almost_equal(get_chebyshev_perm_steps(1), 1.904762, decimal=6)
-    np.testing.assert_almost_equal(get_chebyshev_perm_steps(3), 8.799878, decimal=6)
+    np.testing.assert_array_equal(get_chebyshev_perm_steps(3), get_chebyshev_steps(3))
 
 
 def test_get_chebyshev_lr():

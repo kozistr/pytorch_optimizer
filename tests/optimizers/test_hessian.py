@@ -19,3 +19,15 @@ def test_hessian_optimizer(optimizer_name):
     optimizer.step(hessian=torch.zeros_like(param).unsqueeze(0))
 
     torch.testing.assert_close(optimizer.state[param]['hessian'], torch.zeros_like(param))
+
+
+@pytest.mark.parametrize('external', [False, True])
+def test_adahessian_late_gradient(external, device):
+    param = make_parameter(grad=None, device=device)
+    optimizer = build_optimizer('adahessian', [param], update_period=2, betas=(0.0, 0.0))
+    optimizer.step(hessian=[torch.full_like(param, 2.0)] if external else None)
+
+    (param.grad,) = torch.autograd.grad(sphere_loss(param - 1.0), param, create_graph=not external)
+    optimizer.step()
+
+    torch.testing.assert_close(param, torch.full_like(param, 0.1))

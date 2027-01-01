@@ -146,6 +146,9 @@ class AdamWSN(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
+        if not group['weight_decouple']:
+            self.apply_weight_decay_foreach(params, grads, group['lr'], group['weight_decay'], False, False)
+
         squares = (
             [grad.view(-1, subset).square().sum(dim=1, keepdim=True) for grad, subset in zip(grads, subsets)]
             if group.get('sn') else torch._foreach_pow(grads, 2)
@@ -188,10 +191,11 @@ class AdamWSN(BaseOptimizer):
                 for batch in group_tensors_by_device_and_dtype(params, grads, state):
                     subsets = [self.state[p].get('subset_size', p.numel()) for p in batch['params']]
                     self._step_foreach(group, batch['params'], batch['grads'], batch, subsets, step_size)
-                    self.apply_weight_decay_foreach(
-                        batch['params'], batch['grads'], group['lr'], group['weight_decay'],
-                        group['weight_decouple'], group['fixed_decay'],
-                    )
+                    if group['weight_decouple']:
+                        self.apply_weight_decay_foreach(
+                            batch['params'], batch['grads'], group['lr'], group['weight_decay'],
+                            True, group['fixed_decay'],
+                        )
                 continue
 
             for p in group['params']:
@@ -206,6 +210,9 @@ class AdamWSN(BaseOptimizer):
                 state = self.state[p]
 
                 exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']
+
+                if not group['weight_decouple']:
+                    self.apply_weight_decay(p, grad, group['lr'], group['weight_decay'], False, False)
 
                 if group.get('sn'):
                     reshaped_grad = grad.view(size // state['subset_size'], state['subset_size'])
@@ -227,7 +234,7 @@ class AdamWSN(BaseOptimizer):
 
                 self.apply_weight_decay(
                     p=p,
-                    grad=grad,
+                    grad=None,
                     lr=group['lr'],
                     weight_decay=group['weight_decay'],
                     weight_decouple=group['weight_decouple'],

@@ -92,19 +92,17 @@ class FTRL(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
-        sigmas = torch._foreach_pow(grads, 2)
-        de_noms = torch._foreach_pow(ns, -group['lr_power'])
-        new_ns = torch._foreach_add(ns, sigmas)
-
-        sigmas = torch._foreach_pow(new_ns, -group['lr_power'])
-        torch._foreach_sub_(sigmas, de_noms)
-        torch._foreach_div_(sigmas, group['lr'])
+        new_ns = torch._foreach_pow(grads, 2)
+        torch._foreach_add_(new_ns, ns)
+        corrections = torch._foreach_pow(ns, -group['lr_power'])
+        de_noms = torch._foreach_pow(new_ns, -group['lr_power'])
+        torch._foreach_sub_(corrections, de_noms)
+        torch._foreach_div_(corrections, group['lr'])
 
         new_zs = torch._foreach_add(zs, grads)
-        torch._foreach_mul_(sigmas, params)
-        torch._foreach_sub_(new_zs, sigmas)
+        torch._foreach_mul_(corrections, params)
+        torch._foreach_add_(new_zs, corrections)
 
-        de_noms = torch._foreach_sqrt(new_ns)
         torch._foreach_add_(de_noms, group['beta'])
         torch._foreach_div_(de_noms, group['lr'])
         torch._foreach_add_(de_noms, group['lambda_2'])
@@ -129,6 +127,9 @@ class FTRL(BaseOptimizer):
                 loss = closure()
 
         for group in self.param_groups:
+            if group['lr'] == 0.0:
+                continue
+
             self.init_group(group)
             group['step'] += 1
 
@@ -159,15 +160,14 @@ class FTRL(BaseOptimizer):
                 p, grad, z, n = self.view_as_real(p, grad, z, n)
 
                 sigma = grad.pow(2)
-                de_nom = n.pow(-group['lr_power'])
+                previous_power = n.pow(-group['lr_power'])
                 n.add_(sigma)
 
-                torch.pow(n, -group['lr_power'], out=sigma)
-                sigma.sub_(de_nom).div_(group['lr'])
+                de_nom = n.pow(-group['lr_power'])
+                torch.sub(de_nom, previous_power, out=sigma).div_(group['lr'])
 
                 z.add_(grad).sub_(sigma.mul_(p))
 
-                torch.sqrt(n, out=de_nom)
                 de_nom.add_(group['beta']).div_(group['lr']).add_(group['lambda_2'])
 
                 torch.sign(z, out=p)

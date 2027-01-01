@@ -81,6 +81,8 @@ def test_compute_power_svd(batch, power, device):
     original = matrix.clone()
 
     eigenvalues, eigenvectors = torch.linalg.eigh(matrix)
+    # The determinant of the leading block gives its small eigenvalue without cancellation.
+    eigenvalues[..., 0] = matrix[..., 0, 0] * (matrix[..., 1, 1] - matrix[..., 0, 0]) / eigenvalues[..., 1]
     expected = (eigenvectors * eigenvalues.pow(-1.0 / power).unsqueeze(-2)) @ eigenvectors.mT
 
     result = compute_power_svd(matrix, power)

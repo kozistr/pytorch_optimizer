@@ -38,6 +38,7 @@ TRAINING_CASES = [
 RECIPE_OPTIMIZER_NAMES = sorted({recipe[0] for recipe in OPTIMIZER_RECIPES})
 CHECKPOINT_OPTIONS = {
     'adafactor': {'relative_step': False, 'scale_parameter': False, 'momentum_dtype': torch.bfloat16},
+    'fadam': {'momentum_dtype': torch.bfloat16},
     'ranger21': {'num_iterations': 10, 'lookahead_merge_time': 3},
     'spam': {'density': 0.5, 'update_proj_gap': 3, 'warmup_epoch': 2, 'grad_accu_steps': 0},
     'stablespam': {'update_proj_gap': 3, 't_max': 10},
@@ -54,6 +55,7 @@ CHECKPOINT_OPTIONS = {
     'ssam': {'base_optimizer': torch.optim.AdamW, 'update_freq': 1},
 }
 CHECKPOINT_STATE_KEYS = {
+    'fadam': ('momentum', 'fim'),
     'kron': ('momentum_buffer', 'Q'),
     'qhadam': ('beta1_weight', 'beta2_weight'),
 }
