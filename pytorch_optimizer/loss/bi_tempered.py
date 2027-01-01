@@ -167,15 +167,20 @@ def bi_tempered_logistic_loss(
             num_classes - 1
         )
 
+    dtype = torch.promote_types(activations.dtype, labels_onehot.dtype)
+    compute_dtype = torch.promote_types(dtype, torch.float32)
+    activations = activations.to(compute_dtype)
+    labels_onehot = labels_onehot.to(compute_dtype)
     probabilities = tempered_softmax(activations, t2, num_iters)
+    log_probs = activations.log_softmax(dim=-1) if t1 == t2 == 1.0 else log_t(probabilities, t1)
 
     loss_values = (
         labels_onehot * log_t(labels_onehot + 1e-10, t1)
-        - labels_onehot * log_t(probabilities, t1)
+        - labels_onehot * log_probs
         - labels_onehot.pow(2.0 - t1) / (2.0 - t1)
         + probabilities.pow(2.0 - t1) / (2.0 - t1)
     )
-    loss_values = loss_values.sum(dim=-1)
+    loss_values = loss_values.sum(dim=-1).to(dtype)
 
     if reduction == 'sum':
         return loss_values.sum()
