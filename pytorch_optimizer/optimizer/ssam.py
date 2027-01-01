@@ -1,5 +1,6 @@
 import math
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 
 import torch
 from torch.optim import SGD, Optimizer
@@ -217,13 +218,12 @@ class SSAM(BaseOptimizer):
         if closure is None:
             raise NoClosureError(str(self))
 
-        try:
+        with ExitStack() as rollback:
+            rollback.callback(self._restore_weights)
             self.first_step(zero_grad=True)
             with torch.enable_grad():
                 loss = closure()
-        except BaseException:
-            self._restore_weights()
-            raise
+            rollback.pop_all()
 
         self.second_step()
 

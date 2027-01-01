@@ -46,20 +46,23 @@ def _restore_weights(optimizer: BaseOptimizer) -> None:
                 p.copy_(optimizer.state[p].pop('old_p'))
 
 
+def _rollback_perturbation(optimizer: BaseOptimizer, gradient_key: str) -> None:
+    _restore_weights(optimizer)
+    for group in optimizer.param_groups:
+        for p in group['params']:
+            optimizer.state[p].pop(gradient_key, None)
+
+
 def _sam_step(optimizer: 'SAM | LookSAM | FriendlySAM', closure: Closure) -> None:
     if closure is None:
         raise NoClosureError(str(optimizer))
 
-    try:
+    with ExitStack() as rollback:
+        rollback.callback(_rollback_perturbation, optimizer, 'old_grad_p')
         optimizer.first_step(zero_grad=True)
         with torch.enable_grad():
             closure()
-    except BaseException:
-        _restore_weights(optimizer)
-        for group in optimizer.param_groups:
-            for p in group['params']:
-                optimizer.state[p].pop('old_grad_p', None)
-        raise
+        rollback.pop_all()
 
     optimizer.second_step()
 
@@ -664,18 +667,13 @@ class WSAM(BaseOptimizer):
         enable_running_stats(self.model)
         loss = closure()
 
-        try:
+        with ExitStack() as rollback, ExitStack() as stats:
+            rollback.callback(_rollback_perturbation, self, 'grad')
             self.first_step(zero_grad=True)
+            stats.callback(enable_running_stats, self.model)
             disable_running_stats(self.model)
             closure()
-        except BaseException:
-            _restore_weights(self)
-            for group in self.param_groups:
-                for p in group['params']:
-                    self.state[p].pop('grad', None)
-            raise
-        finally:
-            enable_running_stats(self.model)
+            rollback.pop_all()
 
         self.second_step()
 
