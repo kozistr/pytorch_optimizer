@@ -6,6 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced
 from pytorch_optimizer.optimizer.utils.foreach import foreach_rsqrt, foreach_rsqrt_, group_tensors_by_device_and_dtype
 
 
@@ -129,10 +130,8 @@ class AdaFactor(BaseOptimizer):
                     state['exp_avg'] = torch.zeros_like(p, dtype=self.momentum_dtype)
 
                 if factored:
-                    state['exp_avg_sq_row'] = torch.zeros(grad_shape[:-1], dtype=grad.dtype, device=grad.device)
-                    state['exp_avg_sq_col'] = torch.zeros(
-                        grad_shape[:-2] + grad_shape[-1:], dtype=grad.dtype, device=grad.device
-                    )
+                    state['exp_avg_sq_row'] = grad.new_zeros(grad_shape[:-1])
+                    state['exp_avg_sq_col'] = torch.zeros_like(grad.mean(dim=-2))
                 else:
                     state['exp_avg_sq'] = torch.zeros_like(grad)
 
@@ -160,7 +159,7 @@ class AdaFactor(BaseOptimizer):
         if not isinstance(rms, Sequence):
             return max(self.eps2, rms) * relative_step_size
 
-        lrs = torch._foreach_maximum(rms, self.eps2)
+        lrs = torch._foreach_clamp_min(rms, self.eps2)
         torch._foreach_mul_(lrs, relative_step_size)
 
         return lrs
@@ -227,7 +226,7 @@ class AdaFactor(BaseOptimizer):
             row_means, col_means = [], []
             for factored_update in factored_updates:
                 row_means.append(factored_update.mean(dim=-1))
-                col_means.append(factored_update.mean(dim=-2))
+                col_means.append(reduced(factored_update.mean(dim=-2)))
 
             row_weights = (
                 [bias_correction2] * len(row_means) if isinstance(beta2_t, torch.Tensor) else bias_correction2
@@ -315,7 +314,7 @@ class AdaFactor(BaseOptimizer):
                 exp_avg_sq_row, exp_avg_sq_col = state['exp_avg_sq_row'], state['exp_avg_sq_col']
 
                 exp_avg_sq_row.lerp_(update.mean(dim=-1), weight=bias_correction2)
-                exp_avg_sq_col.lerp_(update.mean(dim=-2), weight=bias_correction2)
+                exp_avg_sq_col.lerp_(reduced(update.mean(dim=-2)), weight=bias_correction2)
 
                 self.approximate_sq_grad(exp_avg_sq_row, exp_avg_sq_col, update)
             else:

@@ -3,6 +3,12 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import (
+    broadcast_from_rank_zero,
+    nonempty_shards,
+    reduced,
+    shard_like,
+)
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_lerp_, group_tensors_by_device_and_dtype
 
 
@@ -60,7 +66,9 @@ class Gravity(BaseOptimizer):
             state = self.state[p]
 
             if len(state) == 0:
-                state['v'] = torch.empty_like(p).normal_(mean=0.0, std=group['alpha'] / group['lr'])
+                velocity = torch.empty(p.shape, device=p.device, dtype=p.dtype)
+                velocity.normal_(std=group['alpha'] / group['lr'])
+                state['v'] = shard_like(broadcast_from_rank_zero(velocity), p)
 
     def _step_foreach(
         self,
@@ -73,7 +81,8 @@ class Gravity(BaseOptimizer):
         if self.maximize:
             torch._foreach_neg_(grads)
 
-        ms = torch._foreach_reciprocal(torch._foreach_norm(grads, ord=float('inf')))
+        norms = torch._foreach_norm([nonempty_shards(g) for g in grads], ord=float('inf'))
+        ms = torch._foreach_reciprocal([reduced(norm) for norm in norms])
         de_noms = torch._foreach_div(grads, ms)
         torch._foreach_pow_(de_noms, 2)
         torch._foreach_add_(de_noms, 1.0)
@@ -115,7 +124,7 @@ class Gravity(BaseOptimizer):
 
                 p, grad, v = self.view_as_real(p, grad, v)
 
-                m = 1.0 / grad.abs().max()
+                m = 1.0 / reduced(nonempty_shards(grad).abs().max())
                 zeta = grad / (1.0 + (grad / m) ** 2)
 
                 v.lerp_(zeta, weight=1.0 - beta_t)

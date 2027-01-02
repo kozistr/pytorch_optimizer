@@ -9,6 +9,13 @@ from torch.optim.lr_scheduler import CosineAnnealingLR, LRScheduler
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import (
+    broadcast_from_rank_zero,
+    full_tensor,
+    local_tensor,
+    nonempty_shards,
+    shard_like,
+)
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_addcdiv_,
@@ -159,7 +166,7 @@ class SPAM(BaseOptimizer):
         tensor = torch.zeros(total_elements, dtype=torch.bool, device=device)
 
         if non_zero_count > 0:
-            tensor[torch.randperm(total_elements, device=device)[:non_zero_count]] = True
+            tensor[broadcast_from_rank_zero(torch.randperm(total_elements, device=device)[:non_zero_count])] = True
 
         return tensor.view(m, n)
 
@@ -174,14 +181,15 @@ class SPAM(BaseOptimizer):
             torch.Tensor: New boolean mask with the configured expected density.
 
         """
-        new_mask: torch.Tensor = torch.rand_like(p) < self.density
+        new_mask = broadcast_from_rank_zero(torch.rand(p.shape, device=p.device, dtype=p.dtype)) < self.density
+        new_mask = local_tensor(shard_like(new_mask, p))
 
         state = self.state[p]
         if 'exp_avg' not in state:
             return new_mask
 
-        exp_avg = torch.zeros_like(p[new_mask])
-        exp_avg_sq = torch.zeros_like(p[new_mask])
+        exp_avg = torch.zeros_like(local_tensor(p)[new_mask])
+        exp_avg_sq = torch.zeros_like(local_tensor(p)[new_mask])
 
         intersection_mask = new_mask & old_mask
         new_intersection_indices = intersection_mask[new_mask]
@@ -210,12 +218,13 @@ class SPAM(BaseOptimizer):
             for p in group['params']:
                 state = self.state[p]
                 if p.dim() == 2 and 'mask' not in state:
-                    state['mask'] = self.initialize_random_rank_boolean_tensor(
+                    mask = self.initialize_random_rank_boolean_tensor(
                         m=p.shape[0],
                         n=p.shape[1],
                         density=self.density,
                         device=p.device,
                     )
+                    state['mask'] = local_tensor(shard_like(mask, p))
 
     def __str__(self) -> str:
         return 'SPAM'
@@ -268,6 +277,7 @@ class SPAM(BaseOptimizer):
         for p, grad in zip(params, full_grads):
             self.maximize_gradient(grad, maximize=self.maximize)
             state = self.state[p]
+            grad = local_tensor(grad)
 
             if 'mask' in state:
                 grad = grad[state['mask']]
@@ -293,17 +303,18 @@ class SPAM(BaseOptimizer):
                 mask = self.state[p].get('mask')
 
                 if mask is None:
-                    unmasked_params.append(p)
+                    unmasked_params.append(local_tensor(p))
                     unmasked_avgs.append(exp_avg)
                     unmasked_de_noms.append(de_nom)
                     continue
 
-                update = torch.zeros_like(p.grad)
+                update = torch.zeros_like(local_tensor(p.grad))
                 update.masked_scatter_(mask, exp_avg / de_nom)
-                p.add_(update, alpha=-step_size)
+                local_tensor(p).add_(update, alpha=-step_size)
 
                 if group['weight_decay'] > 0.0:
-                    p.copy_(torch.where(mask, p * (1.0 - group['lr'] * group['weight_decay']), p))
+                    weight = local_tensor(p)
+                    weight.copy_(torch.where(mask, weight * (1.0 - group['lr'] * group['weight_decay']), weight))
 
             if unmasked_params:
                 foreach_addcdiv_(unmasked_params, unmasked_avgs, unmasked_de_noms, value=-step_size)
@@ -339,7 +350,7 @@ class SPAM(BaseOptimizer):
                 if p.grad is None:
                     continue
 
-                grad = p.grad
+                grad = local_tensor(p.grad)
                 if grad.is_sparse:
                     raise NoSparseGradientError(str(self))
 
@@ -365,7 +376,8 @@ class SPAM(BaseOptimizer):
                         self.update_proj_gap == 0 or current_step % self.update_proj_gap >= self.grad_accu_steps
                     ):
                         mask = grad.pow(2) > (self.threshold * exp_avg_sq)
-                        grad[mask] = grad[mask].sign() * torch.sqrt(exp_avg_sq[mask] * self.threshold)
+                        clipped = grad.sign() * torch.sqrt(exp_avg_sq * self.threshold)
+                        grad.copy_(torch.where(mask, clipped, grad))
 
                 exp_avg.lerp_(grad, weight=1.0 - beta1)
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
@@ -373,13 +385,13 @@ class SPAM(BaseOptimizer):
                 de_nom = exp_avg_sq.sqrt().add_(group['eps'])
 
                 if 'mask' in state:
-                    grad_full = torch.zeros_like(p.grad)
+                    grad_full = torch.zeros_like(local_tensor(p.grad))
                     grad_full[state['mask']] = exp_avg / de_nom
-                    p.add_(grad_full, alpha=-step_size * scale_factor)
+                    local_tensor(p).add_(grad_full, alpha=-step_size * scale_factor)
                 else:
-                    p.addcdiv_(exp_avg, de_nom, value=-step_size * scale_factor)
+                    local_tensor(p).addcdiv_(exp_avg, de_nom, value=-step_size * scale_factor)
 
-                decay_param = p[state['mask']] if 'mask' in state else p
+                decay_param = local_tensor(p)[state['mask']] if 'mask' in state else p
                 self.apply_weight_decay(
                     decay_param,
                     grad=None,
@@ -389,7 +401,7 @@ class SPAM(BaseOptimizer):
                     fixed_decay=False,
                 )
                 if 'mask' in state:
-                    p[state['mask']] = decay_param
+                    local_tensor(p)[state['mask']] = decay_param
 
         self.state['total_step'] += 1
         self.state['current_step'] += 1
@@ -534,12 +546,12 @@ class StableSPAM(BaseOptimizer):
 
         for index, grad in enumerate(grads):
             m_max = state['m_max_t'][index]
-            max_grad = grad.abs().max()
+            max_grad = full_tensor(nonempty_shards(grad).abs().max())
             m_max.lerp_(max_grad, weight=1.0 - self.theta)
             m_max_hat = m_max / theta_t
 
             clipped = torch.where(grad.abs() > m_max_hat, grad / max_grad * m_max_hat, grad)
-            grad_norm = torch.linalg.norm(clipped)
+            grad_norm = full_tensor(torch.linalg.norm(clipped))
             active = grad_norm > 0
 
             m_norm, v_norm = state['m_norm_t'][index], state['v_norm_t'][index]
@@ -641,7 +653,7 @@ class StableSPAM(BaseOptimizer):
                     fixed_decay=False,
                 )
 
-                max_grad = torch.max(grad.abs())
+                max_grad = full_tensor(nonempty_shards(grad).abs().max())
 
                 exp_avg, exp_avg_sq, m_max_t = state['exp_avg'], state['exp_avg_sq'], state['m_max_t']
 
@@ -650,10 +662,9 @@ class StableSPAM(BaseOptimizer):
                 m_max_hat = m_max_t / theta_t
 
                 mask = grad.abs() > m_max_hat
-                if mask.sum() > 0:
-                    grad[mask] = grad[mask] / max_grad * m_max_hat
+                grad.copy_(torch.where(mask, grad / max_grad * m_max_hat, grad))
 
-                grad_norm = torch.linalg.norm(grad)
+                grad_norm = full_tensor(torch.linalg.norm(grad))
                 if grad_norm == 0:
                     continue
 

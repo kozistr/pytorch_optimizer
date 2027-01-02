@@ -1,4 +1,6 @@
 import math
+from collections import defaultdict
+from collections.abc import Iterable
 from typing import Any
 
 import torch
@@ -7,6 +9,7 @@ from torch import _inductor, nn
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, nonempty_shards, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_addcdiv_,
     group_tensors_by_device_and_dtype,
@@ -48,7 +51,7 @@ def quantize_state(
         scales = torch.empty((0,), dtype=torch.float16, device=tensor.device)
         return torch.empty_like(tensor, dtype=target_dtype), scales
 
-    values = tensor.detach().to(torch.float32).reshape(-1)
+    values = full_tensor(tensor.detach()).to(torch.float32).reshape(-1)
     if sqrt:
         values = values.clamp_min(0.0).sqrt()
 
@@ -66,7 +69,7 @@ def quantize_state(
     quant_min = -127.0 if signed else 0.0
     quantized = torch.round(normalized * quant_max).clamp_(quant_min, quant_max)
     quantized = quantized.reshape(-1)[:numel].reshape_as(tensor).to(target_dtype)
-    return quantized, scales.to(torch.float16)
+    return shard_like(quantized, tensor), scales.to(torch.float16)
 
 
 def dequantize_state(
@@ -82,7 +85,7 @@ def dequantize_state(
     if numel == 0:
         return torch.empty_like(quantized, dtype=torch.float32)
 
-    values = quantized.to(torch.float32).reshape(-1)
+    values = full_tensor(quantized).to(torch.float32).reshape(-1)
     pad = (-numel) % group_size
     if pad > 0:
         values = torch.cat((values, values.new_zeros(pad)))
@@ -94,7 +97,7 @@ def dequantize_state(
 
     restored = groups * scales.to(torch.float32).reshape(-1, 1)
     restored = restored.reshape(-1)[:numel].reshape_as(quantized)
-    return restored.pow(2) if sqrt else restored
+    return shard_like(restored.pow(2) if sqrt else restored, quantized)
 
 
 def _state_spec(name: str) -> tuple[bool, bool, bool]:
@@ -280,10 +283,10 @@ class FlashAdamW(BaseOptimizer):
         if not self.check_numerics or p.dtype == torch.float32 or lr == 0.0:
             return
 
-        max_abs = self.param_absmax.get(id(p))
-        if max_abs is None:
-            self.param_absmax[id(p)] = max_abs = float(p.detach().abs().max().item()) if p.numel() > 0 else 0.0
+        if id(p) not in self.param_absmax:
+            self._cache_param_stats([p])
 
+        max_abs = self.param_absmax[id(p)]
         if max_abs <= 0.0 or not math.isfinite(max_abs):
             return
 
@@ -348,10 +351,20 @@ class FlashAdamW(BaseOptimizer):
         if 'error_bits' in state:
             state['error_bits'].copy_(compute_ecc_bits(value, p, master_byte_width))
 
+    def _cache_param_stats(self, params: Iterable[torch.Tensor]) -> None:
+        by_device = defaultdict(list)
+        for p in params:
+            if p.numel() == 0:
+                self.param_absmax[id(p)] = 0.0
+                continue
+            by_device[p.device].append(p)
+
+        for batch in by_device.values():
+            maxima = [full_tensor(nonempty_shards(p.detach()).abs().max()) for p in batch]
+            self.param_absmax.update(zip(map(id, batch), torch.stack(maxima).tolist()))
+
     def recompute_param_stats(self) -> None:
-        for group in self.param_groups:
-            for p in group['params']:
-                self.param_absmax[id(p)] = float(p.detach().abs().max().item()) if p.numel() > 0 else 0.0
+        self._cache_param_stats(p for group in self.param_groups for p in group['params'])
 
     def _step_foreach(
         self,
@@ -462,6 +475,12 @@ class FlashAdamW(BaseOptimizer):
                     self._step_foreach(
                         group, batch['params'], batch['grads'], batch, bias_correction1, bias_correction2
                     )
+
+            if self.check_numerics and group['lr'] != 0.0:
+                self._cache_param_stats(
+                    p for p in group['params']
+                    if p.grad is not None and p.dtype != torch.float32 and id(p) not in self.param_absmax
+                )
 
             for p in group['params']:
                 if p.grad is None or p in batched_params:

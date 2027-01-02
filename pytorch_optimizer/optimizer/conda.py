@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import shard_like
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.galore import PROJECTION_TYPE, GaLoreProjector, update_unprojected_foreach
 
@@ -158,20 +159,19 @@ class Conda(BaseOptimizer):
                             projection_type=group['projection_type'],
                         )
 
-                    grad = state['projector'].project(grad, group['step'], exp_avg)
+                    grad = shard_like(state['projector'].project(grad, group['step'], exp_avg), exp_avg_sq)
                     exp_avg = state['projector'].project(exp_avg, group['step'])
 
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
 
                 de_nom = exp_avg_sq.sqrt().add_(group['eps'])
 
-                norm_grad = de_nom
-                torch.div(exp_avg, de_nom, out=norm_grad)
+                norm_grad = exp_avg / de_nom
 
                 if p.dim() == 2:
                     norm_grad = state['projector'].project_back(norm_grad)
 
-                p.add_(norm_grad, alpha=-step_size)
+                p.add_(shard_like(norm_grad, p), alpha=-step_size)
 
                 self.apply_weight_decay(
                     p=p,

@@ -4,6 +4,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 
@@ -170,17 +171,17 @@ class Lamb(BaseOptimizer):
         if not group['weight_decouple'] and group['weight_decay'] > 0.0:
             torch._foreach_add_(updates, params, alpha=group['weight_decay'])
 
-        weight_norms = torch.stack(torch._foreach_norm(params)).clamp_(max=self.clamp)
-        p_norms = torch.stack(torch._foreach_norm(updates))
+        weight_norms = reduced(torch.stack(torch._foreach_norm(params))).clamp_(max=self.clamp)
+        p_norms = reduced(torch.stack(torch._foreach_norm(updates)))
         trust_ratios = torch.where(
             (weight_norms != 0) & (p_norms != 0), weight_norms / (p_norms + eps), 1.0
         ).unbind()
 
         for p, wn, pn, trust_ratio in zip(params, weight_norms, p_norms, trust_ratios):
             state = self.state[p]
-            state['weight_norm'] = wn
-            state['adam_norm'] = pn
-            state['trust_ratio'] = trust_ratio
+            state['weight_norm'] = full_tensor(wn)
+            state['adam_norm'] = full_tensor(pn)
+            state['trust_ratio'] = full_tensor(trust_ratio)
 
         if not group['adam']:
             torch._foreach_mul_(updates, trust_ratios)
@@ -263,13 +264,13 @@ class Lamb(BaseOptimizer):
             if not group['weight_decouple'] and group['weight_decay'] > 0.0:
                 update.add_(p, alpha=group['weight_decay'])
 
-        weight_norm = torch.linalg.norm(p).clamp_(min=0, max=self.clamp)
-        p_norm = torch.linalg.norm(update)
+        weight_norm = reduced(torch.linalg.norm(p)).clamp_(min=0, max=self.clamp)
+        p_norm = reduced(torch.linalg.norm(update))
         trust_ratio: float = 1.0 if weight_norm == 0 or p_norm == 0 else weight_norm / (p_norm + group['eps'])
 
-        state['weight_norm'] = weight_norm
-        state['adam_norm'] = p_norm
-        state['trust_ratio'] = trust_ratio
+        state['weight_norm'] = full_tensor(weight_norm)
+        state['adam_norm'] = full_tensor(p_norm)
+        state['trust_ratio'] = full_tensor(trust_ratio) if isinstance(trust_ratio, torch.Tensor) else trust_ratio
 
         if group['adam']:
             trust_ratio = 1.0

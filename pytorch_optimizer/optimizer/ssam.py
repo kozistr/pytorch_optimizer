@@ -1,14 +1,18 @@
 import math
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 
 import torch
+from torch.nn.modules.module import register_module_forward_hook, register_module_forward_pre_hook
 from torch.optim import SGD, Optimizer
 
 from pytorch_optimizer.base.exception import NoClosureError, NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, OptimizerType, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor, shard_like
+from pytorch_optimizer.optimizer.utils.foreach import foreach_copy_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 class SSAM(BaseOptimizer):
@@ -83,31 +87,64 @@ class SSAM(BaseOptimizer):
             if p.grad is not None and p.grad.is_sparse:
                 raise NoSparseGradientError(str(self))
 
+    @staticmethod
+    def _track_fisher_parameters(params: dict[torch.Tensor, torch.Tensor], hooks: ExitStack) -> None:
+        # Grouped FSDP2 layers can unshard a parameter before its own forward begins.
+        originals = {}
+
+        def track(module, *_):
+            if module not in originals:
+                for child in module.modules():
+                    originals[child] = {name: p for name, p in child.named_parameters(recurse=False) if p in params}
+
+            for name, original in originals[module].items():
+                current = module.get_parameter(name)
+                if current is not original:
+                    params[original] = current
+
+        hooks.enter_context(register_module_forward_pre_hook(track))
+        hooks.enter_context(register_module_forward_hook(track))
+
     @torch.enable_grad()
     def _fisher_scores(
         self,
         params: list[torch.Tensor],
         fisher_closure: Callable[[], Iterable[torch.Tensor]],
     ) -> torch.Tensor:
-        scores = [torch.zeros_like(p, dtype=torch.float32) for p in params]
+        sizes = [p.numel() for p in params]
+        flat = torch.zeros(sum(sizes), device=params[0].device, dtype=torch.float32)
+        scores = [score.view_as(p) for score, p in zip(flat.split(sizes), params)]
+        leaves = params
 
         num_samples = 0
-        for loss in fisher_closure():
-            num_samples += 1
-            if not loss.requires_grad:
-                continue
+        with ExitStack() as hooks:
+            if has_dtensor and any(isinstance(p, DTensor) for p in params):
+                tracked = {p: p for p in params}
+                self._track_fisher_parameters(tracked, hooks)
+                leaves = tracked.values()
 
-            grads = torch.autograd.grad(loss, params, retain_graph=True, allow_unused=True)
-            pairs = [(score, grad.float()) for score, grad in zip(scores, grads) if grad is not None]
-            if pairs:
-                sample_scores, sample_grads = zip(*pairs)
-                torch._foreach_addcmul_(sample_scores, sample_grads, sample_grads)
+            for loss in fisher_closure():
+                num_samples += 1
+                if not loss.requires_grad:
+                    continue
+
+                grads = torch.autograd.grad(loss, tuple(leaves), retain_graph=True, allow_unused=True)
+                pairs = [
+                    (score, full_tensor(grad).to(score)) for score, grad in zip(scores, grads) if grad is not None
+                ]
+                if pairs:
+                    sample_scores, sample_grads = zip(*pairs)
+                    torch._foreach_addcmul_(sample_scores, sample_grads, sample_grads)
+                    del sample_grads
+                del grads, pairs
 
         if num_samples == 0:
             raise ValueError('fisher_closure must yield at least one per-sample loss')
 
         # The common 1 / num_samples factor does not affect the top-k ranking.
-        return torch.cat([score.reshape(-1).to(params[0].device) for score in scores])
+        if torch.distributed.is_initialized():
+            torch.distributed.all_reduce(flat)
+        return flat
 
     def _update_mask(self, params: list[torch.Tensor], group: ParamGroup, initialize: bool) -> None:
         device = params[0].device
@@ -121,7 +158,7 @@ class SSAM(BaseOptimizer):
             mask[self._fisher_scores(params, self.fisher_closure).topk(keep, sorted=False).indices] = True
         elif initialize:
             mask = torch.zeros(numel, dtype=torch.bool, device=device)
-            mask[torch.randperm(numel, device=device)[:keep]] = True
+            mask[broadcast_from_rank_zero(torch.randperm(numel, device=device)[:keep])] = True
         else:
             drop_rate = group['drop_rate']
             if group['total_steps'] is not None:
@@ -132,19 +169,20 @@ class SSAM(BaseOptimizer):
             if num_drop == 0:
                 return
 
-            mask = torch.cat([self.state[p]['mask'].reshape(-1).to(device) for p in params])
+            mask = torch.cat([full_tensor(self.state[p]['mask']).reshape(-1).to(device) for p in params])
             scores = torch.cat([
-                (p.grad.reshape(-1).to(device) if p.grad is not None else torch.zeros(p.numel(), device=device))
+                full_tensor(p.grad).reshape(-1).to(device) if p.grad is not None
+                else torch.zeros(p.numel(), device=device)
                 for p in params
             ]).abs_()
             active, inactive = mask.nonzero().flatten(), (~mask).nonzero().flatten()
             drop = active[scores[active].topk(num_drop, largest=False, sorted=False).indices]
-            grow = inactive[torch.randperm(inactive.numel(), device=device)[:num_drop]]
+            grow = inactive[broadcast_from_rank_zero(torch.randperm(inactive.numel(), device=device)[:num_drop])]
             mask[drop] = False
             mask[grow] = True
 
         for p, part in zip(params, mask.split([p.numel() for p in params])):
-            self.state[p]['mask'] = part.reshape(p.shape).to(p.device)
+            self.state[p]['mask'] = shard_like(part.reshape(p.shape).to(p.device), p)
 
     @torch.no_grad()
     def first_step(self, zero_grad: bool = False) -> None:
@@ -178,7 +216,7 @@ class SSAM(BaseOptimizer):
                     params, [p.grad for p in params], {'masks': [self.state[p]['mask'] for p in params]}
                 ):
                     saved = [torch.empty_like(p) for p in batch['params']]
-                    torch._foreach_copy_(saved, batch['params'])
+                    foreach_copy_(saved, batch['params'])
                     for p, old_p in zip(batch['params'], saved):
                         self.state[p]['old_p'] = old_p
 
@@ -199,7 +237,7 @@ class SSAM(BaseOptimizer):
         params = [p for group in self.param_groups for p in group['params'] if 'old_p' in self.state[p]]
         saved = [self.state[p].pop('old_p') for p in params]
         for batch in group_tensors_by_device_and_dtype(params, saved):
-            torch._foreach_copy_(batch['params'], batch['grads'])
+            foreach_copy_(batch['params'], batch['grads'])
 
     @torch.no_grad()
     def second_step(self, zero_grad: bool = False) -> None:

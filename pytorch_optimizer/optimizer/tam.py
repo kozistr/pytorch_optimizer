@@ -1,18 +1,17 @@
 import torch
-from torch.nn.functional import normalize
 
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_addcdiv_, group_tensors_by_device_and_dtype
 
 
-def _get_alignment_foreach(moments: list[torch.Tensor], grads: list[torch.Tensor]) -> tuple[torch.Tensor, ...]:
+def _alignment(moment: torch.Tensor, grad: torch.Tensor) -> torch.Tensor:
     """Compute gradient-momentum alignment along dimension zero."""
-    return torch._foreach_mul(
-        [normalize(moment, p=2.0, dim=0) for moment in moments],
-        [normalize(grad, p=2.0, dim=0) for grad in grads],
-    )
+    moment_norm = reduced(moment.norm(dim=0, keepdim=True)).clamp_min_(1e-12)
+    grad_norm = reduced(grad.norm(dim=0, keepdim=True)).clamp_min_(1e-12)
+    return shard_like((moment / moment_norm) * (grad / grad_norm), grad)
 
 
 class TAM(BaseOptimizer):
@@ -110,7 +109,7 @@ class TAM(BaseOptimizer):
             params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
         )
 
-        correlations = _get_alignment_foreach(buffers, grads)
+        correlations = [_alignment(moment, grad) for moment, grad in zip(buffers, grads)]
         torch._foreach_lerp_(ss, correlations, weight=1.0 - group['decay_rate'])
         ds = torch._foreach_add(ss, 1.0)
         torch._foreach_div_(ds, 2.0)
@@ -166,7 +165,7 @@ class TAM(BaseOptimizer):
                     group['fixed_decay'],
                 )
 
-                corr = normalize(momentum_buffer, p=2.0, dim=0).mul_(normalize(grad, p=2.0, dim=0))
+                corr = _alignment(momentum_buffer, grad)
                 s.lerp_(corr, weight=1.0 - decay_rate)
 
                 d = ((1.0 + s) / 2.0).add_(group['eps']).mul_(grad)
@@ -272,7 +271,7 @@ class AdaTAM(BaseOptimizer):
             params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
         )
 
-        correlations = _get_alignment_foreach(exp_avgs, grads)
+        correlations = [_alignment(moment, grad) for moment, grad in zip(exp_avgs, grads)]
         torch._foreach_lerp_(ss, correlations, weight=1.0 - group['decay_rate'])
         ds = torch._foreach_add(ss, 1.0)
         torch._foreach_div_(ds, 2.0)
@@ -331,7 +330,7 @@ class AdaTAM(BaseOptimizer):
 
                 s, exp_avg, exp_avg_sq = state['s'], state['exp_avg'], state['exp_avg_sq']
 
-                corr = normalize(exp_avg, p=2.0, dim=0).mul_(normalize(grad, p=2.0, dim=0))
+                corr = _alignment(exp_avg, grad)
                 s.lerp_(corr, weight=1.0 - decay_rate)
 
                 d = ((1.0 + s) / 2.0).add_(group['eps']).mul_(grad)

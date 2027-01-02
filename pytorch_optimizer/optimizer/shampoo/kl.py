@@ -5,8 +5,9 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
-from pytorch_optimizer.optimizer.utils.matrix import qr_basis
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor, qr_basis
 
 
 class KLShampoo(BaseOptimizer):
@@ -148,7 +149,7 @@ class KLShampoo(BaseOptimizer):
             if state['preconditioned']:
                 state['initialized'] = False
                 state['GG'], state['Q'], state['inv_roots'] = [], [], []
-                grad = p.grad.to(dtype=dtype)
+                grad = full_tensor(p.grad).to(dtype=dtype)
                 for dim, size in enumerate(grad.shape):
                     unfolded = grad.movedim(dim, 0).reshape(size, -1)
                     statistic = unfolded @ unfolded.T
@@ -310,20 +311,23 @@ class KLShampoo(BaseOptimizer):
         lr = group['lr'].to(dtype=updates[0].dtype) if isinstance(group['lr'], torch.Tensor) else group['lr']
         self.apply_weight_decay_foreach(params, [], lr, group['weight_decay'], True, False)
         foreach_add_(
-            params, [update.to(dtype=param.dtype) for param, update in zip(params, updates)], alpha=-lr
+            params, [shard_like(update.to(dtype=param.dtype), param) for param, update in zip(params, updates)],
+            alpha=-lr,
         )
 
     def _step_single(self, group: ParamGroup, p: torch.Tensor) -> None:
         state = self.state[p]
         grad = p.grad.to(dtype=state['exp_avg'].dtype)
+        if state['preconditioned']:
+            grad = full_tensor(grad)
         self.maximize_gradient(grad, maximize=self.maximize)
-        exp_avg = state['exp_avg']
+        exp_avg = full_tensor(state['exp_avg']) if state['preconditioned'] else state['exp_avg']
         beta1, beta2 = group['betas']
 
         if not state['preconditioned'] or self._use_soap:
             projected = self.project(grad, state['Q']) if state['preconditioned'] else grad
             exp_avg.lerp_(projected, weight=1.0 - beta1)
-            exp_avg_sq = state['exp_avg_sq']
+            exp_avg_sq = full_tensor(state['exp_avg_sq']) if state['preconditioned'] else state['exp_avg_sq']
             exp_avg_sq.lerp_(projected.square(), weight=1.0 - beta2)
             update = exp_avg / exp_avg_sq.sqrt().add_(group['eps'])
         else:
@@ -339,7 +343,15 @@ class KLShampoo(BaseOptimizer):
 
         if state['preconditioned']:
             update = self.project(update, state['Q'], backward=True)
-            self.update_preconditioner(grad, state, group)
+            if has_dtensor and isinstance(p, DTensor):
+                working = {**state, 'exp_avg': exp_avg}
+                self.update_preconditioner(grad, working, group)
+                state['inv_roots'] = working['inv_roots']
+                state['exp_avg'].copy_(shard_like(exp_avg, p))
+                if self._use_soap:
+                    state['exp_avg_sq'].copy_(shard_like(exp_avg_sq, p))
+            else:
+                self.update_preconditioner(grad, state, group)
 
         self._apply_updates(group, [p], [update])
 
@@ -359,6 +371,11 @@ class KLShampoo(BaseOptimizer):
                 states = {key: [self.state[p][key] for p in batch] for key in keys}
                 grads = [p.grad for p in batch]
                 if shape:
+                    sharded = has_dtensor and isinstance(batch[0], DTensor)
+                    if sharded:
+                        grads = [full_tensor(grad) for grad in grads]
+                        states = {key: [full_tensor(moment) for moment in moments] for key, moments in states.items()}
+
                     for key, source, axis in (
                         ('left', 'GG', 0),
                         ('right', 'GG', 1),
@@ -372,6 +389,10 @@ class KLShampoo(BaseOptimizer):
                     self._get_step(self._step_foreach)(group, batch, grads, states)
                     if refresh:
                         self._get_step(self._refresh_bases)(group, batch, states)
+                    if sharded:
+                        for key in keys:
+                            for p, moment in zip(batch, states[key]):
+                                self.state[p][key].copy_(shard_like(moment, p))
                 else:
                     self._get_step(self._step_diagonal)(group, batch, grads, states)
 

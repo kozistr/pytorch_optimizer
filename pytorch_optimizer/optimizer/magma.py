@@ -16,6 +16,8 @@ from pytorch_optimizer.base.type import (
     ParamsT,
     State,
 )
+from pytorch_optimizer.optimizer.adamp import layer_cosine
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 _MOMENT_KEYS = ('exp_avg', 'momentum_buffer')
@@ -232,9 +234,7 @@ class Magma(BaseOptimizer):
                 self.maximize_gradient(gradient, maximize=maximize)
 
             if self.foreach is False or (self.foreach is None and not parameter.is_cuda):
-                cosine = torch.nn.functional.cosine_similarity(
-                    moment.flatten().unsqueeze(0), gradient.flatten().unsqueeze(0)
-                ).squeeze(0)
+                cosine = layer_cosine(moment, gradient)
                 alignment_target = torch.sigmoid(cosine.float() / self.tau)
                 alignment_state = parameter_state['alignment']
                 alignment_state.lerp_(alignment_target, 1.0 - self.alignment_ema)
@@ -242,7 +242,8 @@ class Magma(BaseOptimizer):
                 if parameter.device not in mask_probabilities:
                     mask_probabilities[parameter.device] = torch.tensor(self.mask_prob, device=parameter.device)
 
-                blend = alignment_state * torch.bernoulli(mask_probabilities[parameter.device])
+                mask = torch.bernoulli(mask_probabilities[parameter.device])
+                blend = alignment_state * broadcast_from_rank_zero(mask)
                 parameter.lerp_(snapshot, 1.0 - blend.to(dtype=parameter.dtype))
                 continue
 
@@ -263,11 +264,11 @@ class Magma(BaseOptimizer):
             )
 
             cosines = torch.stack([product.sum() for product in torch._foreach_mul(moment_units, grad_units)])
-            targets = cosines.float().div_(self.tau).sigmoid_()
+            targets = full_tensor(cosines).float().div_(self.tau).sigmoid_()
             torch._foreach_lerp_(batch['alignment'], targets.unbind(), weight=1.0 - self.alignment_ema)
 
             probabilities = torch.full_like(targets, self.mask_prob)
-            blends = torch.stack(batch['alignment']) * torch.bernoulli(probabilities)
+            blends = torch.stack(batch['alignment']) * broadcast_from_rank_zero(torch.bernoulli(probabilities))
             weights = 1.0 - blends.to(batch['params'][0].dtype)
             torch._foreach_lerp_(batch['params'], batch['snapshot'], weights.unbind())
 

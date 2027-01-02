@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import foreach_addcdiv_, group_tensors_by_device_and_dtype
 
 
@@ -113,7 +114,7 @@ class AdaNorm(BaseOptimizer):
             params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
         )
 
-        norms = torch.stack(torch._foreach_norm(grads))
+        norms = full_tensor(torch.stack(torch._foreach_norm(grads)))
         averages = torch.cat(state['exp_grad_norm'])
         r = group['r'] if group['r'] is not None else 0.95
         averages.mul_(r).add_(norms, alpha=1.0 - r)

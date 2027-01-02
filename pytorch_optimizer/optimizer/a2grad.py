@@ -6,6 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 VARIANTS = Literal['uni', 'inc', 'exp']
@@ -81,6 +82,15 @@ class A2Grad(BaseOptimizer):
                 if self.variant == 'exp':
                     state['v_kk'] = torch.zeros((1,), dtype=grad.dtype, device=grad.device)
 
+    def _coefficient(self, v_k: torch.Tensor, group: ParamGroup, gamma_k: float) -> torch.Tensor:
+        h_k = v_k.sqrt()
+        if self.variant != 'uni':
+            h_k.mul_(math.sqrt(group['step'] + 1))
+        if h_k.dtype in (torch.float16, torch.bfloat16):
+            h_k = h_k.float()
+
+        return h_k.mul_(group['beta']).add_(gamma_k).reciprocal_().neg_()
+
     def _step_foreach(
         self,
         group: ParamGroup,
@@ -105,6 +115,7 @@ class A2Grad(BaseOptimizer):
             else torch._foreach_norm(deltas, ord=1)
         )
 
+        delta_sqs = full_tensor(delta_sqs)
         v_k = torch.cat(state_dict['v_k'])
         if self.variant in ('uni', 'inc'):
             if self.variant == 'inc':
@@ -118,14 +129,7 @@ class A2Grad(BaseOptimizer):
 
         torch._foreach_copy_(state_dict['v_k'], v_k.split(1))
 
-        h_k = v_k.sqrt()
-        if self.variant != 'uni':
-            h_k.mul_(math.sqrt(group['step'] + 1))
-
-        if h_k.dtype in (torch.float16, torch.bfloat16):
-            h_k = h_k.float()
-
-        coefficients = h_k.mul_(group['beta']).add_(gamma_k).reciprocal_().neg_().unbind()
+        coefficients = self._coefficient(v_k, group, gamma_k).unbind()
         torch._foreach_addcmul_(x_ks, grads, coefficients)
         torch._foreach_lerp_(params, x_ks, weight=alpha_k_1)
 
@@ -172,7 +176,7 @@ class A2Grad(BaseOptimizer):
 
                 delta_k = grad.sub(avg_grad)
 
-                delta_k_sq = delta_k.square_().sum()
+                delta_k_sq = full_tensor(delta_k.square_().sum())
 
                 if self.variant in ('uni', 'inc'):
                     if self.variant == 'inc':
@@ -184,16 +188,11 @@ class A2Grad(BaseOptimizer):
                     v_kk.lerp_(delta_k_sq, weight=1.0 - group['rho'])
                     torch.max(v_kk, v_k, out=v_k)
 
-                h_k = v_k.sqrt()
-                if self.variant != 'uni':
-                    h_k.mul_(math.sqrt(group['step'] + 1))
-
-                coefficient = -1.0 / (gamma_k + group['beta'] * h_k.item())
-
-                x_k.add_(grad, alpha=coefficient)
+                coefficient = self._coefficient(v_k, group, gamma_k).squeeze(0)
+                x_k.addcmul_(grad, coefficient)
 
                 p.lerp_(x_k, weight=alpha_k_1)
-                p.add_(grad, alpha=(1.0 - alpha_k_1) * state['alpha_k'] * coefficient)
+                p.addcmul_(grad, coefficient, value=(1.0 - alpha_k_1) * state['alpha_k'])
 
                 state['alpha_k'] = alpha_k_1
 

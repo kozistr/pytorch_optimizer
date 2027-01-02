@@ -6,12 +6,12 @@ DTensor = torch.Tensor
 has_dtensor: bool = False
 
 try:  # pragma: no cover
-    from torch.distributed.tensor import DTensor
+    from torch.distributed.tensor import DTensor, Replicate
 
     has_dtensor = True
 except ImportError:  # pragma: no cover
     try:
-        from torch.distributed._tensor import DTensor  # type: ignore[attr-defined]
+        from torch.distributed._tensor import DTensor, Replicate  # type: ignore[attr-defined]  # noqa: F401
 
         has_dtensor = True
     except ImportError:
@@ -85,6 +85,13 @@ def get_newton_schulz_weights(weights: NewtonSchulzWeights) -> list[NewtonSchulz
         normalized.append((float(c0), float(c1), float(c2)))
 
     return normalized
+
+
+def inner_product(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Compute a dot product without flattening uneven shards."""
+    if has_dtensor and isinstance(x, DTensor):
+        return (x * y).sum().full_tensor()
+    return torch.dot(x.flatten(), y.flatten())
 
 
 @torch.no_grad()

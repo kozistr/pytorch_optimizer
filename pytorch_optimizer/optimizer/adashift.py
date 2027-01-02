@@ -6,6 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import nonempty_shards, reduced
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 
 
@@ -43,7 +44,7 @@ class AdaShift(BaseOptimizer):
         self.validate_positive(keep_num, 'keep_num')
         self.validate_non_negative(eps, 'eps')
 
-        self.reduce_func: Callable = reduce_func if reduce_func is not None else lambda x: x
+        self.reduce_func = reduce_func
         self.maximize = maximize
         self.foreach = foreach
 
@@ -76,6 +77,11 @@ class AdaShift(BaseOptimizer):
                 state['exp_avg'] = torch.zeros_like(p)
                 state['exp_avg_sq'] = torch.zeros_like(p)
 
+    def _reduce_squared_gradient(self, grad: torch.Tensor) -> torch.Tensor:
+        if self.reduce_func is None:
+            return grad.square()
+        return reduced(self.reduce_func(nonempty_shards(grad).square()))
+
     def _step_foreach(
         self,
         group: ParamGroup,
@@ -97,8 +103,8 @@ class AdaShift(BaseOptimizer):
         if not offsets:
             return
 
-        reduced = [self.reduce_func(offset.square()) for offset in offsets]
-        torch._foreach_lerp_(state['exp_avg_sq'], reduced, weight=1.0 - beta2)
+        values = [self._reduce_squared_gradient(offset) for offset in offsets]
+        torch._foreach_lerp_(state['exp_avg_sq'], values, weight=1.0 - beta2)
         de_noms = torch._foreach_div(state['exp_avg_sq'], bias_correction)
         torch._foreach_sqrt_(de_noms)
         torch._foreach_add_(de_noms, group['eps'])
@@ -171,7 +177,7 @@ class AdaShift(BaseOptimizer):
 
                 exp_avg.sub_(offset_grad, alpha=first_grad_weight).mul_(beta1).add_(grad, alpha=last_grad_weight)
 
-                reduced_grad_sq = self.reduce_func(offset_grad.square())
+                reduced_grad_sq = self._reduce_squared_gradient(offset_grad)
 
                 exp_avg_sq = state['exp_avg_sq']
                 exp_avg_sq.lerp_(reduced_grad_sq, weight=1.0 - beta2)

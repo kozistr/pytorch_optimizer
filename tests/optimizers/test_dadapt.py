@@ -9,10 +9,14 @@ from tests.utils import build_optimizer
 
 class TestDadapt:
     @pytest.mark.parametrize(
-        ('optimizer_name', 'expected'),
-        [('dadaptadam', 0.8 - 0.005 / (0.00025 ** 0.5 + 1e-8)), ('dadaptsgd', 0.81)],
+        ('optimizer_name', 'options', 'expected'),
+        [
+            ('dadaptadam', {}, 0.8 - 0.005 / (0.00025 ** 0.5 + 1e-8)),
+            ('dadaptadam', {'bias_correction': True}, 0.8 - 0.05 * 0.001 ** 0.5 / (0.00025 ** 0.5 + 1e-8)),
+            ('dadaptsgd', {}, 0.81),
+        ],
     )
-    def test_decoupled_weight_decay(self, optimizer_name, expected):
+    def test_decoupled_weight_decay(self, optimizer_name, options, expected):
         parameter = make_parameter(grad=0.5)
 
         with torch.no_grad():
@@ -21,6 +25,7 @@ class TestDadapt:
         optimizer = build_optimizer(
             optimizer_name, [parameter], lr=1.0, d0=0.1,
             weight_decay=0.2, weight_decouple=True, fixed_decay=True, foreach=True,
+            **options,
         )
         optimizer.step()
 
@@ -44,10 +49,11 @@ class TestDadapt:
     )
     @pytest.mark.parametrize('compiled', [False, True])
     def test_2nd_stage_gradient(self, optimizer_name, compiled):
-        params = [make_parameter(grad=grad) for grad in (None, 1.0, 1.0)]
+        params = [make_parameter((), grad=grad) for grad in (None, 1.0, 1.0)]
         optimizer = build_optimizer(
             optimizer_name,
             [{'params': [param]} for param in params],
+            lr=torch.tensor([1.0]),
             weight_decay=0.1,
             weight_decouple=False,
         )

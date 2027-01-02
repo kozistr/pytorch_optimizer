@@ -12,12 +12,15 @@ from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGr
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.adaptive import update_adaptive_distance
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
+    foreach_copy_,
     group_tensors_by_device_and_dtype,
     mask_foreach_step,
 )
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
+from pytorch_optimizer.optimizer.utils.matrix import inner_product
 from pytorch_optimizer.optimizer.utils.precision import to_real
 
 
@@ -161,9 +164,9 @@ class DAdaptAdaGrad(BaseOptimizer):
         for grad_power, old_weighted, weighted, old_abs, new_abs in zip(
             grad_sq, old_sk_sq_weighted, sk_sq_weighted, old_sk_abs, sk_abs
         ):
-            g_sq.add_(grad_power.sum())
-            sk_sq_weighted_change.add_(weighted.sum() - old_weighted.sum())
-            sk_l1_change.add_(new_abs.sum() - old_abs.sum())
+            g_sq.add_(full_tensor(grad_power.sum()))
+            sk_sq_weighted_change.add_(full_tensor(weighted.sum() - old_weighted.sum()))
+            sk_l1_change.add_(full_tensor(new_abs.sum() - old_abs.sum()))
 
     def _apply_update_foreach(
         self,
@@ -179,7 +182,7 @@ class DAdaptAdaGrad(BaseOptimizer):
         if group['momentum'] > 0.0:
             torch._foreach_lerp_(params, updates, weight=1.0 - group['momentum'])
         else:
-            torch._foreach_copy_(params, updates)
+            foreach_copy_(params, updates)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:  # noqa: PLR0912, PLR0915
@@ -193,9 +196,8 @@ class DAdaptAdaGrad(BaseOptimizer):
         device = self.get_device_from_param_groups(self.param_groups)
 
         d, lr = group['d'], group['lr']
-        if compiled:
-            d = torch.as_tensor(d, device=device).reshape(())
-        d_lr: float = d * lr
+        d = torch.as_tensor(d, device=device).reshape(())
+        d_lr = (d * lr).reshape(())
         batches: dict[int, list[dict]] = {}
         has_scalar_update = False
 
@@ -257,7 +259,7 @@ class DAdaptAdaGrad(BaseOptimizer):
                     sk_masked = sk.sparse_mask(grad).coalesce()
                     old_sk_l1_masked = sk_masked._values().abs().sum()
 
-                    sk.add_(grad, alpha=d_lr)
+                    sk.add_(grad * d_lr)
 
                     sk_masked = sk.sparse_mask(grad).coalesce()
                     alpha_k_masked = alpha_k.sparse_mask(grad).coalesce()
@@ -278,7 +280,7 @@ class DAdaptAdaGrad(BaseOptimizer):
                     de_nom = torch.sqrt(alpha_k_p1_masked + eps)
 
                     grad_sq = vk.div(de_nom).sum()
-                    g_sq.add_(grad_sq)
+                    g_sq.add_(full_tensor(grad_sq))
 
                     # update weighted sk sq tracking
                     weighted_sk_p1_masked = sk_masked._values().pow(2).div(de_nom)
@@ -311,37 +313,28 @@ class DAdaptAdaGrad(BaseOptimizer):
 
                     alpha_k.add_(grad.pow(2))
                     grad_sq = grad.pow(2).div(torch.sqrt(alpha_k) + eps).sum()
-                    g_sq.add_(grad_sq)
+                    g_sq.add_(full_tensor(grad_sq))
 
-                    sk.add_(grad, alpha=d_lr)
+                    sk.addcmul_(grad, d_lr)
 
                     sk_sq_weighted_param = sk.pow(2).div(torch.sqrt(alpha_k) + eps).sum()
                     sk_l1_param = sk.abs().sum()
 
-                    sk_sq_weighted_change.add_(sk_sq_weighted_param - old_sk_sq_weighted_param)
-                    sk_l1_change.add_(sk_l1_param - old_sk_l1_param)
+                    sk_sq_weighted_change.add_(full_tensor(sk_sq_weighted_param - old_sk_sq_weighted_param))
+                    sk_l1_change.add_(full_tensor(sk_l1_param - old_sk_l1_param))
 
         sk_sq_weighted.add_(sk_sq_weighted_change)
         foreach_add_([gsq_weighted], [g_sq], alpha=d_lr ** 2)
         sk_l1.add_(sk_l1_change)
 
-        active = None
-        if compiled:
-            adapt = self._get_step(self.get_adapt_distance)
-            d, active = adapt(
-                {**group, 'lr': lr},
-                [d],
-                (sk_sq_weighted, gsq_weighted, sk_l1),
-            )
-        else:
-            if sk_l1 == 0:
-                return loss
+        adapt = self._get_step(self.get_adapt_distance)
+        d, active = adapt(
+            {**group, 'lr': lr},
+            [d],
+            (sk_sq_weighted, gsq_weighted, sk_l1),
+        )
 
-            if lr > 0.0:
-                d_hat = (sk_sq_weighted - gsq_weighted) / sk_l1
-                d = group['d'] = max(d, min(d_hat.item(), d * group['growth_rate']))
-
-        if has_scalar_update and active is not None and not active:
+        if (not compiled or has_scalar_update) and not active:
             return loss
 
         for group in self.param_groups:
@@ -355,7 +348,7 @@ class DAdaptAdaGrad(BaseOptimizer):
                     update = self._get_step(self._apply_update_foreach)
                     update({**group, '_active': active}, batch['params'], batch['grads'], batch)
 
-                group['k'] += 1 if active is None else active.to(torch.int64)
+                group['k'] += active.to(torch.int64) if compiled else 1
                 continue
 
             for p in group['params']:
@@ -529,7 +522,7 @@ class DAdaptAdam(BaseOptimizer):
         torch._foreach_add_(de_noms, group['eps'])
 
         for grad, s, de_nom in zip(grads, state['s'], de_noms):
-            value = torch.dot(grad.flatten(), s.div(de_nom).flatten())
+            value = inner_product(grad, s.div(de_nom))
             foreach_add_([numerator_acc], [value], alpha=d_lr)
 
         torch._foreach_mul_(state['exp_avg'], beta1)
@@ -541,7 +534,7 @@ class DAdaptAdam(BaseOptimizer):
         foreach_add_(state['s'], grads, alpha=d_lr * (1.0 - math.sqrt(beta2)))
 
         for s in state['s']:
-            sk_l1.add_(s.abs().sum())
+            sk_l1.add_(full_tensor(s.abs().sum()))
 
     def _apply_update_foreach(
         self,
@@ -560,7 +553,7 @@ class DAdaptAdam(BaseOptimizer):
         torch._foreach_addcdiv_(params, state['exp_avg'], de_noms, value=-1.0)
 
     @torch.no_grad()
-    def step(self, closure: Closure = None) -> Loss:  # noqa: PLR0912, PLR0915
+    def step(self, closure: Closure = None) -> Loss:  # noqa: PLR0915
         loss: Loss = None
         if closure is not None:
             with torch.enable_grad():
@@ -576,8 +569,7 @@ class DAdaptAdam(BaseOptimizer):
 
         d: float | torch.Tensor = group['d']
         lr: float = group['lr']
-        if compiled:
-            d = torch.as_tensor(d, device=device).reshape(())
+        d = torch.as_tensor(d, device=device).reshape(())
         batches: dict[int, list[dict]] = {}
         has_scalar_update = False
 
@@ -585,9 +577,9 @@ class DAdaptAdam(BaseOptimizer):
         bias_correction2_sq: float = math.sqrt(1.0 - beta2 ** (group['step'] + 1))
         bias_correction: float = bias_correction1 / bias_correction2_sq
 
-        d_lr: float = self.apply_adam_debias(
-            not group['bias_correction'], step_size=d * lr, bias_correction1=bias_correction
-        )
+        d_lr = (d * lr).reshape(())
+        if group['bias_correction']:
+            d_lr.div_(bias_correction)
 
         sk_l1 = torch.zeros(1, device=device)
         numerator_acc = torch.zeros(1, device=device)
@@ -641,34 +633,23 @@ class DAdaptAdam(BaseOptimizer):
                     )
 
                 de_nom = exp_avg_sq.sqrt().add_(group['eps'])
-                numerator_acc.add_(torch.dot(grad.flatten(), s.div(de_nom).flatten()), alpha=d_lr)
+                numerator_acc.addcmul_(inner_product(grad, s.div(de_nom)), d_lr)
 
-                exp_avg.mul_(beta1).add_(grad, alpha=d_lr * (1.0 - beta1))
+                exp_avg.mul_(beta1).addcmul_(grad, d_lr, value=1.0 - beta1)
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
 
-                s.mul_(beta2_sq).add_(grad, alpha=d_lr * (1.0 - beta2_sq))
+                s.mul_(beta2_sq).addcmul_(grad, d_lr, value=1.0 - beta2_sq)
 
-                sk_l1.add_(s.abs().sum())
+                sk_l1.add_(full_tensor(s.abs().sum()))
 
-        active = None
-        if compiled:
-            adapt = self._get_step(self.get_adapt_distance)
-            d, active = adapt(
-                {**group, 'lr': lr, 'betas': (beta1, beta2)},
-                [d],
-                (numerator_weighted, numerator_acc, sk_l1),
-            )
-        else:
-            if sk_l1 == 0:
-                return loss
+        adapt = self._get_step(self.get_adapt_distance)
+        d, active = adapt(
+            {**group, 'lr': lr, 'betas': (beta1, beta2)},
+            [d],
+            (numerator_weighted, numerator_acc, sk_l1),
+        )
 
-            numerator_weighted.lerp_(numerator_acc, weight=1.0 - beta2_sq)
-
-            if lr > 0.0:
-                d_hat = numerator_weighted / ((1.0 - beta2_sq) * sk_l1)
-                d = max(d, min(d_hat.item(), d * group['growth_rate']))
-
-        if has_scalar_update and active is not None and not active:
+        if (not compiled or has_scalar_update) and not active:
             return loss
 
         for group in self.param_groups:
@@ -820,13 +801,13 @@ class DAdaptSGD(BaseOptimizer):
         )
 
         for grad, s in zip(grads, state['s']):
-            value = torch.dot(grad.flatten(), s.flatten())
+            value = inner_product(grad, s)
             foreach_add_([numerator_weighted], [value], alpha=d_lr)
 
         foreach_add_(state['s'], grads, alpha=d_lr)
 
         for s in state['s']:
-            sk_sq.add_(s.pow(2).sum())
+            sk_sq.add_(full_tensor(s.pow(2).sum()))
 
     def _apply_update_foreach(
         self,
@@ -835,7 +816,7 @@ class DAdaptSGD(BaseOptimizer):
         grads: list[torch.Tensor],
         state: dict[str, list[torch.Tensor]],
     ) -> None:
-        torch._foreach_copy_(state['z'], torch._foreach_sub(state['x0'], state['s']))
+        foreach_copy_(state['z'], torch._foreach_sub(state['x0'], state['s']))
         torch._foreach_lerp_(params, state['z'], weight=1.0 - group['momentum'])
 
     @torch.no_grad()
@@ -845,7 +826,6 @@ class DAdaptSGD(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
-        compiled = self._is_compiled(self.get_adapt_distance)
         group = self.param_groups[0]
         device = self.get_device_from_param_groups(self.param_groups)
 
@@ -855,16 +835,13 @@ class DAdaptSGD(BaseOptimizer):
         numerator_weighted = group['numerator_weighted']
 
         if group['step'] == 0:
-            group['g0_norm'] = get_global_gradient_norm(self.param_groups).sqrt_().item()
-        g0_norm = group['g0_norm']
-
-        if g0_norm == 0:
-            return loss
+            group['g0_norm'] = get_global_gradient_norm(self.param_groups).sqrt_().squeeze_(0)
+            if group['g0_norm'] == 0:
+                return loss
 
         d, lr = group['d'], group['lr']
-        if compiled:
-            d = torch.as_tensor(d, device=device).reshape(())
-        d_lr: float = d * lr / g0_norm
+        d = torch.as_tensor(d, device=device).reshape(())
+        d_lr = (d * lr / group['g0_norm']).reshape(())
         batches: dict[int, list[dict]] = {}
 
         for group in self.param_groups:
@@ -906,17 +883,13 @@ class DAdaptSGD(BaseOptimizer):
                 )
 
                 s = state['s']
-                numerator_weighted.add_(torch.dot(grad.flatten(), s.flatten()), alpha=d_lr)
+                numerator_weighted.addcmul_(inner_product(grad, s), d_lr)
 
-                s.add_(grad, alpha=d_lr)
-                sk_sq.add_(s.pow(2).sum())
+                s.addcmul_(grad, d_lr)
+                sk_sq.add_(full_tensor(s.pow(2).sum()))
 
-        if compiled:
-            adapt = self._get_step(self.get_adapt_distance)
-            d = adapt({**group, 'lr': lr}, [d], (numerator_weighted, sk_sq))
-        elif lr > 0.0:
-            d_hat = 2.0 * numerator_weighted / sk_sq.sqrt()
-            d = max(d, min(d_hat.item(), d * group['growth_rate']))
+        adapt = self._get_step(self.get_adapt_distance)
+        d = adapt({**group, 'lr': lr}, [d], (numerator_weighted, sk_sq))
 
         for group in self.param_groups:
             group['step'] += 1
@@ -1049,7 +1022,7 @@ class DAdaptAdan(BaseOptimizer):
         beta3 = group['betas'][2]
 
         active = (sk_l1 != 0).reshape(())
-        updated = gsq_weighted * beta3 + g_sq * (d_lr ** 2) * (1.0 - beta3)
+        updated = (gsq_weighted * beta3).addcmul_(g_sq, (d_lr.square() * (1.0 - beta3)).to(g_sq.dtype))
         gsq_weighted.copy_(torch.where(active, updated, gsq_weighted))
 
         estimate = ((sk_sq_weighted / (1.0 - beta3) - gsq_weighted) / sk_l1).reshape(())
@@ -1074,9 +1047,9 @@ class DAdaptAdan(BaseOptimizer):
 
         torch._foreach_add_(grad_diff, grads)
         torch._foreach_mul_(state['exp_avg'], beta1)
-        foreach_add_(state['exp_avg'], grads, alpha=d_lr * (1.0 - beta1))
+        foreach_add_(state['exp_avg'], grads, alpha=(d_lr * (1.0 - beta1)).to(grads[0].dtype))
         torch._foreach_mul_(state['exp_avg_diff'], beta2)
-        foreach_add_(state['exp_avg_diff'], grad_diff, alpha=d_lr * (1.0 - beta2))
+        foreach_add_(state['exp_avg_diff'], grad_diff, alpha=(d_lr * (1.0 - beta2)).to(grads[0].dtype))
 
         torch._foreach_mul_(grad_diff, beta2)
         torch._foreach_add_(grad_diff, grads)
@@ -1089,16 +1062,16 @@ class DAdaptAdan(BaseOptimizer):
         grad_power = torch._foreach_div(torch._foreach_mul(grads, grads), de_noms)
 
         torch._foreach_mul_(state['s'], beta3)
-        foreach_add_(state['s'], grads, alpha=d_lr * (1.0 - beta3))
+        foreach_add_(state['s'], grads, alpha=(d_lr * (1.0 - beta3)).to(grads[0].dtype))
         weighted_sk = torch._foreach_div(torch._foreach_mul(state['s'], state['s']), de_noms)
         sk_abs = torch._foreach_abs(state['s'])
 
         for power, weighted, absolute in zip(grad_power, weighted_sk, sk_abs):
-            g_sq.add_(power.sum())
-            sk_sq_weighted.add_(weighted.sum())
-            sk_l1.add_(absolute.sum())
+            g_sq.add_(full_tensor(power.sum()))
+            sk_sq_weighted.add_(full_tensor(weighted.sum()))
+            sk_l1.add_(full_tensor(absolute.sum()))
 
-        torch._foreach_copy_(state['previous_grad'], torch._foreach_neg(grads))
+        foreach_copy_(state['previous_grad'], torch._foreach_neg(grads))
 
     def _apply_update_foreach(
         self,
@@ -1121,7 +1094,7 @@ class DAdaptAdan(BaseOptimizer):
             torch._foreach_div_(params, 1.0 + d_lr * group['weight_decay'])
 
     @torch.no_grad()
-    def step(self, closure: Closure = None) -> Loss:  # noqa: PLR0912, PLR0915
+    def step(self, closure: Closure = None) -> Loss:  # noqa: PLR0915
         loss: Loss = None
         if closure is not None:
             with torch.enable_grad():
@@ -1131,14 +1104,12 @@ class DAdaptAdan(BaseOptimizer):
         group = self.param_groups[0]
 
         beta1, beta2, beta3 = group['betas']
-        growth_rate = group['growth_rate']
 
         d, lr = group['d'], group['lr']
 
         device = self.get_device_from_param_groups(self.param_groups)
-        if compiled:
-            d = torch.as_tensor(d, device=device).reshape(())
-        d_lr = d * lr if compiled else float(d * lr)
+        d = torch.as_tensor(d, dtype=torch.float64, device=device).reshape(())
+        d_lr = (d * lr).reshape(())
         batches: dict[int, list[dict]] = {}
         has_scalar_update = False
         g_sq = torch.zeros(1, device=device)
@@ -1187,8 +1158,8 @@ class DAdaptAdan(BaseOptimizer):
 
                 exp_avg, exp_avg_sq, exp_avg_diff = state['exp_avg'], state['exp_avg_sq'], state['exp_avg_diff']
 
-                exp_avg.mul_(beta1).add_(grad, alpha=d_lr * (1.0 - beta1))
-                exp_avg_diff.mul_(beta2).add_(grad_diff, alpha=d_lr * (1.0 - beta2))
+                exp_avg.mul_(beta1).addcmul_(grad, (d_lr * (1.0 - beta1)).to(grad.dtype))
+                exp_avg_diff.mul_(beta2).addcmul_(grad_diff, (d_lr * (1.0 - beta2)).to(grad.dtype))
 
                 grad_diff.mul_(beta2).add_(grad)
                 grad_diff = to_real(grad_diff * grad_diff.conj())
@@ -1197,39 +1168,28 @@ class DAdaptAdan(BaseOptimizer):
                 grad_power = to_real(grad * grad.conj())
                 de_nom = exp_avg_sq.sqrt().add_(group['eps'])
 
-                g_sq.add_(grad_power.div_(de_nom).sum())
+                g_sq.add_(full_tensor(grad_power.div_(de_nom).sum()))
 
                 s = state['s']
-                s.mul_(beta3).add_(grad, alpha=d_lr * (1.0 - beta3))
+                s.mul_(beta3).addcmul_(grad, (d_lr * (1.0 - beta3)).to(grad.dtype))
 
-                sk_sq_weighted.add_(to_real(s * s.conj()).div_(de_nom).sum())
-                sk_l1.add_(s.abs().sum())
+                sk_sq_weighted.add_(full_tensor(to_real(s * s.conj()).div_(de_nom).sum()))
+                sk_l1.add_(full_tensor(s.abs().sum()))
 
                 state['previous_grad'].copy_(-grad)
 
-        active = None
-        if compiled:
-            adapt = self._get_step(self.get_adapt_distance)
-            d, active = adapt(
-                {**group, 'lr': lr, 'betas': (beta1, beta2, beta3)},
-                [d],
-                (gsq_weighted, g_sq, sk_sq_weighted, sk_l1, d_lr),
-            )
-        else:
-            if sk_l1 == 0:
-                return loss
+        adapt = self._get_step(self.get_adapt_distance)
+        d, active = adapt(
+            {**group, 'lr': lr, 'betas': (beta1, beta2, beta3)},
+            [d],
+            (gsq_weighted, g_sq, sk_sq_weighted, sk_l1, d_lr),
+        )
 
-            gsq_weighted.mul_(beta3).add_(g_sq, alpha=(d_lr ** 2) * (1.0 - beta3))
-
-            if lr > 0.0:
-                d_hat = (sk_sq_weighted / (1.0 - beta3) - gsq_weighted) / sk_l1
-                d = max(d, min(d_hat, d * growth_rate))
-
-        if has_scalar_update and active is not None and not active:
+        if (not compiled or has_scalar_update) and not active:
             return loss
 
         for group in self.param_groups:
-            group['step'] += 1 if active is None else active.to(torch.int64)
+            group['step'] += active.to(torch.int64) if compiled else 1
 
             group['gsq_weighted'] = gsq_weighted
             group['d'] = d
@@ -1245,7 +1205,7 @@ class DAdaptAdan(BaseOptimizer):
                         d_lr,
                     )
 
-                group['k'] += 1 if active is None else active.to(torch.int64)
+                group['k'] += active.to(torch.int64) if compiled else 1
                 continue
 
             for p in group['params']:
@@ -1387,14 +1347,14 @@ class DAdaptLion(BaseOptimizer):
         foreach_add_(state['exp_avg'], grads, alpha=(1.0 - beta2) * d_lr)
 
         for update, s in zip(updates, state['s']):
-            value = torch.dot(update.flatten(), s.flatten())
+            value = inner_product(update, s)
             foreach_add_([numerator_accumulator], [value], alpha=d_lr)
 
         torch._foreach_mul_(state['s'], beta2_sq)
         foreach_add_(state['s'], updates, alpha=(1.0 - beta2_sq) * d_lr)
 
         for s in state['s']:
-            sk_l1.add_(s.abs().sum())
+            sk_l1.add_(full_tensor(s.abs().sum()))
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -1403,7 +1363,6 @@ class DAdaptLion(BaseOptimizer):
             with torch.enable_grad():
                 loss = closure()
 
-        compiled = self._is_compiled(self.get_adapt_distance)
         group = self.param_groups[0]
         device = self.get_device_from_param_groups(self.param_groups)
 
@@ -1418,9 +1377,8 @@ class DAdaptLion(BaseOptimizer):
         beta2_sq = math.sqrt(beta2)
 
         d, lr = group['d'], group['lr']
-        if compiled:
-            d = torch.as_tensor(d, device=device).reshape(())
-        d_lr: float = d * lr
+        d = torch.as_tensor(d, device=device).reshape(())
+        d_lr = (d * lr).reshape(())
 
         for group in self.param_groups:
             self.init_group(group)
@@ -1462,34 +1420,26 @@ class DAdaptLion(BaseOptimizer):
                 exp_avg, s = state['exp_avg'], state['s']
 
                 update = exp_avg.lerp(grad, weight=1.0 - beta1).sign_()
-                p.add_(update, alpha=-d_lr)
+                p.addcmul_(update, d_lr, value=-1.0)
 
-                exp_avg.mul_(beta2).add_(grad, alpha=(1.0 - beta2) * d_lr)
+                exp_avg.mul_(beta2).addcmul_(grad, d_lr, value=1.0 - beta2)
 
-                numerator_accumulator.add_(torch.dot(update.flatten(), s.flatten()), alpha=d_lr)
-                s.mul_(beta2_sq).add_(update, alpha=(1.0 - beta2_sq) * d_lr)
+                numerator_accumulator.addcmul_(inner_product(update, s), d_lr)
+                s.mul_(beta2_sq).addcmul_(update, d_lr, value=1.0 - beta2_sq)
 
-                sk_l1.add_(s.abs().sum())
+                sk_l1.add_(full_tensor(s.abs().sum()))
 
         numerator_weighted.lerp_(numerator_accumulator, weight=1.0 - beta2_sq)
 
-        active = None
-        if compiled:
-            adapt = self._get_step(self.get_adapt_distance)
-            d, active = adapt(
-                {**group, 'lr': lr, 'betas': (beta1, beta2)},
-                [d],
-                (numerator_weighted, sk_l1),
-            )
-        else:
-            if sk_l1 == 0:
-                return loss
-            if lr > 0.0:
-                d_hat = (numerator_weighted / ((1.0 - beta2_sq) * sk_l1)).item()
-                d = max(d, d_hat)
+        adapt = self._get_step(self.get_adapt_distance)
+        d, active = adapt(
+            {**group, 'lr': lr, 'betas': (beta1, beta2)},
+            [d],
+            (numerator_weighted, sk_l1),
+        )
 
         for group in self.param_groups:
-            group['step'] += 1 if active is None else active.to(torch.int64)
+            group['step'] += active.to(torch.int64)
 
             group['numerator_weighted'] = numerator_weighted
             group['d'] = d

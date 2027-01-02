@@ -92,7 +92,11 @@ COMPLEX_OPTIMIZERS = frozenset(name for name in VALID_OPTIMIZER_NAMES if support
 SPARSE_OPTIMIZERS = frozenset(name for name in VALID_OPTIMIZER_NAMES if supports_gradient(name, 'sparse'))
 
 
-NATIVE_OPTIMIZERS = frozenset(name for name, cls in OPTIMIZERS.items() if cls.__module__.startswith('torch.optim'))
+NATIVE_OPTIMIZERS = frozenset(
+    name
+    for name, cls in OPTIMIZERS.items()
+    if cls.__module__.startswith('torch.optim') or issubclass(cls, torch.optim.LBFGS)
+)
 SKIP_LEARNING_RATE = NATIVE_OPTIMIZERS | (frozenset(OPTIMIZERS) - optimizers_with_argument('lr')) | {'a2grad'}
 SKIP_EPSILON = frozenset(OPTIMIZERS) - optimizers_with_argument('eps') - {'distributedmuon'}
 

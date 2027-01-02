@@ -6,11 +6,14 @@ from typing import Any, cast
 import torch
 from torch import nn
 from torch.distributed import ReduceOp, all_reduce
+from torch.nn.parallel import DistributedDataParallel
 
 from pytorch_optimizer.base.compatibility import is_deepspeed_zero3_enabled
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Defaults, ParamGroup
 from pytorch_optimizer.optimizer.fp16 import DynamicLossScaler
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 from pytorch_optimizer.optimizer.utils.precision import has_overflow
 
 
@@ -71,7 +74,7 @@ class LOMO(BaseOptimizer):
             self.grad_func(0, [p])
 
         for _, p in self.model.named_parameters():
-            if p.requires_grad:
+            if p.requires_grad and not isinstance(model, DistributedDataParallel):
                 p.register_post_accumulate_grad_hook(update_parameter)
 
         defaults: Defaults = {'lr': lr}
@@ -105,7 +108,7 @@ class LOMO(BaseOptimizer):
                     grad_fp32.div_(self.loss_scaler.loss_scale)
 
                 if self.gather_norm:
-                    self.grad_norms.append(torch.norm(grad_fp32, 2.0))
+                    self.grad_norms.append(full_tensor(torch.norm(grad_fp32, 2.0)))
                 else:
                     if self.clip_grad_value is not None and self.clip_grad_value > 0.0:
                         grad_fp32.clamp_(min=-self.clip_grad_value, max=self.clip_grad_value)
@@ -331,13 +334,19 @@ class AdaLOMO(BaseOptimizer):
                 else:
                     self.exp_avg_sq_row[n] = torch.zeros(p.ds_shape[0], dtype=torch.float32, device=p.device)
                     self.exp_avg_sq_col[n] = torch.zeros(p.ds_shape[1], dtype=torch.float32, device=p.device)
+            elif has_dtensor and isinstance(p, DTensor):
+                if p.ndim == 1:
+                    self.exp_avg_sq[n] = torch.zeros_like(p, dtype=torch.float32)
+                else:
+                    self.exp_avg_sq_row[n] = torch.zeros_like(p.mean(dim=-1), dtype=torch.float32)
+                    self.exp_avg_sq_col[n] = torch.zeros_like(p.mean(dim=-2), dtype=torch.float32)
             elif len(p.shape) == 1:
                 self.exp_avg_sq[n] = torch.zeros(p.shape[0], dtype=torch.float32, device=p.device)
             else:
                 self.exp_avg_sq_row[n] = torch.zeros(p.shape[0], dtype=torch.float32, device=p.device)
                 self.exp_avg_sq_col[n] = torch.zeros(p.shape[1], dtype=torch.float32, device=p.device)
 
-            if p.requires_grad:
+            if p.requires_grad and not isinstance(self.model, DistributedDataParallel):
                 p.register_hook(self.grad_func)
 
     def init_group(self, group: ParamGroup, **kwargs) -> None:
@@ -358,7 +367,7 @@ class AdaLOMO(BaseOptimizer):
                     grad_fp32.div_(self.loss_scale)
 
                 if self.gather_norm:
-                    self.grad_norms.append(torch.norm(grad_fp32, 2.0))
+                    self.grad_norms.append(full_tensor(torch.norm(grad_fp32, 2.0)))
                 else:
                     if self.clip_grad_value is not None and self.clip_grad_value > 0.0:
                         grad_fp32.clamp_(min=-self.clip_grad_value, max=self.clip_grad_value)
@@ -373,7 +382,7 @@ class AdaLOMO(BaseOptimizer):
 
                     if len(p.shape) > 1:
                         self.exp_avg_sq_row[n].lerp_(update.mean(dim=-1), weight=1.0 - beta2_t)
-                        self.exp_avg_sq_col[n].lerp_(update.mean(dim=-2), weight=1.0 - beta2_t)
+                        self.exp_avg_sq_col[n].lerp_(reduced(update.mean(dim=-2)), weight=1.0 - beta2_t)
 
                         self.approximate_sq_grad(self.exp_avg_sq_row[n], self.exp_avg_sq_col[n], update)
                         update.mul_(grad_fp32)
@@ -385,7 +394,7 @@ class AdaLOMO(BaseOptimizer):
                     update.div_(factor)
 
                     p_fp32 = p.to(torch.float32)
-                    p_rms = torch.norm(p_fp32, 2.0) / math.sqrt(p.numel())
+                    p_rms = full_tensor(torch.norm(p_fp32, 2.0)) / math.sqrt(p.numel())
 
                     lr = p_rms.clamp_min_(self.eps2).mul_(self.lr)
 

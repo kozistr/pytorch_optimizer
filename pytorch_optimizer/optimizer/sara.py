@@ -6,6 +6,12 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT, State
+from pytorch_optimizer.optimizer.utils.distributed import (
+    broadcast_from_rank_zero,
+    full_tensor,
+    local_tensor,
+    shard_like,
+)
 from pytorch_optimizer.optimizer.utils.foreach import foreach_addcdiv_, group_tensors_by_device_and_dtype
 
 
@@ -110,7 +116,7 @@ class SaRA(BaseOptimizer):
 
             state = self.state[p]
             if 'exp_avg' not in state:
-                state['exp_avg'] = torch.zeros_like(p[state['mask']])
+                state['exp_avg'] = torch.zeros_like(local_tensor(p)[local_tensor(state['mask'])])
                 state['exp_avg_sq'] = torch.zeros_like(state['exp_avg'])
 
                 if group['ams_bound']:
@@ -122,12 +128,12 @@ class SaRA(BaseOptimizer):
         for p in group['params']:
             state = self.state[p]
 
-            mask = state['mask']
-            keep = p[mask].abs() < group['threshold']
+            mask = local_tensor(state['mask'])
+            keep = local_tensor(p)[mask].abs() < group['threshold']
 
             self._mask_indices.pop(p, None)
-            state['mask'] = mask.clone()
-            state['mask'][mask] = keep
+            state['mask'] = state['mask'].clone()
+            local_tensor(state['mask'])[mask] = keep
 
             for key in ('exp_avg', 'exp_avg_sq', 'max_exp_avg_sq'):
                 if key in state:
@@ -141,17 +147,18 @@ class SaRA(BaseOptimizer):
         """Add the masked nuclear norm subgradient to the selected gradient entries."""
         dtype = torch.float32 if p.dtype in (torch.float16, torch.bfloat16) else p.dtype
 
-        matrix = torch.where(mask, p, 0.0).to(dtype=dtype)
+        matrix = torch.where(full_tensor(mask), full_tensor(p), 0.0).to(dtype=dtype)
 
         u, _, vh = torch.linalg.svd(matrix, full_matrices=False)
         torch.mm(u, vh, out=matrix)
 
-        grad_mask.add_(matrix[mask].to(dtype=grad_mask.dtype), alpha=lambda_rank)
+        local_matrix = local_tensor(shard_like(matrix, p))
+        grad_mask.add_(local_matrix[local_tensor(mask)].to(dtype=grad_mask.dtype), alpha=lambda_rank)
 
     def _get_mask_indices(self, p: torch.Tensor) -> torch.Tensor:
         indices = self._mask_indices.get(p)
         if indices is None:
-            indices = self.state[p]['mask'].reshape(-1).nonzero().flatten()
+            indices = local_tensor(self.state[p]['mask']).reshape(-1).nonzero().flatten()
             self._mask_indices[p] = indices
 
         return indices
@@ -209,7 +216,12 @@ class SaRA(BaseOptimizer):
                 for p in group['params']
                 if group['lambda_rank'] > 0.0 and p.grad is not None and p.dim() == 2 and min(p.shape) > 64
             ]
-            rank_param = random.choice(rank_params) if rank_params else None  # noqa: S311
+            rank_param = None
+            if rank_params:
+                index = random.randrange(len(rank_params))  # noqa: S311
+                if torch.distributed.is_initialized():
+                    index = broadcast_from_rank_zero(torch.tensor(index, device=rank_params[0].device)).item()
+                rank_param = rank_params[index]
 
             if self.can_use_foreach(group, group.get('foreach')):
                 keys = ['exp_avg', 'exp_avg_sq']
@@ -217,8 +229,8 @@ class SaRA(BaseOptimizer):
                     keys.append('max_exp_avg_sq')
                 params, grads, state = self.collect_trainable_params(group, self.state, keys)
                 indices = [self._get_mask_indices(p) for p in params]
-                selected = [p.reshape(-1).index_select(0, index) for p, index in zip(params, indices)]
-                selected_grads = [grad.reshape(-1).index_select(0, index) for grad, index in zip(grads, indices)]
+                selected = [local_tensor(p).reshape(-1).index_select(0, index) for p, index in zip(params, indices)]
+                selected_grads = [local_tensor(g).reshape(-1).index_select(0, i) for g, i in zip(grads, indices)]
 
                 for p, grad in zip(params, selected_grads):
                     if p is rank_param and self.state[p]['mask'].sum() > 100:
@@ -228,10 +240,10 @@ class SaRA(BaseOptimizer):
                     self._step_foreach(group, batch['params'], batch['grads'], batch, step_size, bias_correction2_sq)
 
                 for p, value, index in zip(params, selected, indices):
-                    if p.is_contiguous():
-                        p.view(-1).index_copy_(0, index, value)
+                    if local_tensor(p).is_contiguous():
+                        local_tensor(p).view(-1).index_copy_(0, index, value)
                     else:
-                        p[self.state[p]['mask']] = value
+                        local_tensor(p)[local_tensor(self.state[p]['mask'])] = value
 
                 continue
 
@@ -241,12 +253,12 @@ class SaRA(BaseOptimizer):
 
                 state = self.state[p]
 
-                mask = state['mask']
+                mask = local_tensor(state['mask'])
 
-                grad_mask = p.grad[mask]
+                grad_mask = local_tensor(p.grad)[mask]
 
-                if p is rank_param and mask.sum() > 100:
-                    self.apply_rank_constraint(p, grad_mask, mask, group['lambda_rank'])
+                if p is rank_param and state['mask'].sum() > 100:
+                    self.apply_rank_constraint(p, grad_mask, state['mask'], group['lambda_rank'])
 
                 self.maximize_gradient(grad_mask, maximize=group['maximize'])
 
@@ -263,7 +275,7 @@ class SaRA(BaseOptimizer):
                 )
                 de_nom.div_(bias_correction2_sq).add_(group['eps'])
 
-                p_mask = p[mask]
+                p_mask = local_tensor(p)[mask]
 
                 self.apply_weight_decay(
                     p=p_mask,
@@ -275,6 +287,6 @@ class SaRA(BaseOptimizer):
                 )
 
                 p_mask.addcdiv_(exp_avg, de_nom, value=-step_size)
-                p[mask] = p_mask
+                local_tensor(p)[mask] = p_mask
 
         return loss

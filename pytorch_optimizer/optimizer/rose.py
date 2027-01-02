@@ -4,6 +4,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import nonempty_shards, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_addcdiv_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.precision import copy_stochastic
 
@@ -113,8 +114,8 @@ class ROSE(BaseOptimizer):
                 de_noms.append(torch.ones_like(grad))
                 continue
             if grad.ndim == 1:
-                g_min, g_max = grad.aminmax()
-                de_nom = g_max.abs_().sub_(g_min)
+                g_min, g_max = nonempty_shards(grad).aminmax()
+                de_nom = reduced(g_max).abs_().sub_(reduced(g_min))
             else:
                 axes = tuple(range(1, grad.ndim))
                 if group['centralize']:
@@ -123,12 +124,13 @@ class ROSE(BaseOptimizer):
                 raw_scale = grad.amax(dim=axes, keepdim=True).abs_().sub_(grad.amin(dim=axes, keepdim=True))
                 if group['stabilize']:
                     std, mean = torch.std_mean(raw_scale, correction=0)
+                    std, mean = reduced(std), reduced(mean)
                     trust = mean.div(std.add_(mean).masked_fill_(mean == 0.0, 1.0))
                     de_nom = mean.lerp(raw_scale, trust)
                 else:
                     de_nom = raw_scale
             de_nom.masked_fill_(de_nom == 0.0, 1.0)
-            updates.append(grad)
+            updates.append(shard_like(grad, original))
             de_noms.append(de_nom)
         foreach_addcdiv_(values, updates, de_noms, value=-group['lr'])
         if not use_bf16_sr and values[0] is not params[0]:
@@ -162,8 +164,8 @@ class ROSE(BaseOptimizer):
             if grad.ndim == 0:
                 param.add_(grad.sign(), alpha=-lr)
             elif grad.ndim == 1:
-                g_min, g_max = grad.aminmax()
-                de_nom = g_max.abs_().sub_(g_min)
+                g_min, g_max = nonempty_shards(grad).aminmax()
+                de_nom = reduced(g_max).abs_().sub_(reduced(g_min))
 
                 de_nom.masked_fill_(de_nom == 0.0, 1.0)
                 param.addcdiv_(grad, de_nom, value=-lr)
@@ -172,7 +174,7 @@ class ROSE(BaseOptimizer):
 
                 if group['centralize']:
                     if grad is not p.grad:
-                        grad.sub_(grad.mean(dim=active_axes, keepdim=True))
+                        grad.copy_(shard_like(grad - grad.mean(dim=active_axes, keepdim=True), grad))
                     else:
                         grad = grad.sub(grad.mean(dim=active_axes, keepdim=True))
 
@@ -182,6 +184,7 @@ class ROSE(BaseOptimizer):
 
                 if group['stabilize']:
                     std, mean = torch.std_mean(raw_scale, correction=0)
+                    std, mean = reduced(std), reduced(mean)
 
                     trust = mean.div(std.add_(mean).masked_fill_(mean == 0.0, 1.0))
 
@@ -190,7 +193,7 @@ class ROSE(BaseOptimizer):
                     de_nom = raw_scale
 
                 de_nom.masked_fill_(de_nom == 0.0, 1.0)
-                param.addcdiv_(grad, de_nom, value=-lr)
+                param.add_(shard_like(grad / de_nom, param), alpha=-lr)
 
             if use_bf16_sr:
                 param = param.to(dtype=torch.float32)

@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_copy_,
@@ -413,12 +414,12 @@ class ASGD(BaseOptimizer):
             params = [p for p in group['params'] if p.grad is not None]
             grads = [p.grad for p in params]
             for batch in group_tensors_by_device_and_dtype(params, grads):
-                squares = [norm.square().float() for norm in torch._foreach_norm(batch['params'])]
-                p_norm.add_(torch.stack(squares).sum())
+                squares = full_tensor(torch.stack(torch._foreach_norm(batch['params']))).square().float()
+                p_norm.add_(squares.sum())
         else:
             for p in group['params']:
                 if p.grad is not None:
-                    p_norm.add_(p.norm().pow(2))
+                    p_norm.add_(full_tensor(p.norm()).pow(2))
 
         p_norm.sqrt_()
         g_norm = get_global_gradient_norm([group], device).sqrt_()
@@ -448,19 +449,23 @@ class ASGD(BaseOptimizer):
 
             device = group['params'][0].device
 
-            if 'prev_param_norm' not in group and 'prev_grad_norm' not in group:
-                group['prev_param_norm'], group['prev_grad_norm'] = self.get_norms_by_group(group, device)
-
             group['curr_param_norm'], group['curr_grad_norm'] = self.get_norms_by_group(group, device)
+            if 'prev_param_norm' not in group:
+                group['prev_param_norm'] = group['curr_param_norm'].clone()
+                group['prev_grad_norm'] = group['curr_grad_norm'].clone()
 
-            param_diff_norm: float = (group['curr_param_norm'] - group['prev_param_norm']).item()
-            grad_diff_norm: float = (group['curr_grad_norm'] - group['prev_grad_norm']).item()
+            param_diff_norm = (group['curr_param_norm'] - group['prev_param_norm']).squeeze(0)
+            grad_diff_norm = (group['curr_grad_norm'] - group['prev_grad_norm']).squeeze(0)
+            lr = torch.as_tensor(group['lr'], device=device).reshape(())
+            new_lr = lr * (1 + group['amplifier'] * group['theta']) ** 0.5
+            bound = param_diff_norm / (group['dampening'] * grad_diff_norm)
+            new_lr = torch.where(
+                (param_diff_norm > 0) & (grad_diff_norm > 0),
+                torch.minimum(new_lr, bound) + group['eps'],
+                new_lr,
+            )
 
-            new_lr: float = group['lr'] * math.sqrt(1 + group['amplifier'] * group['theta'])
-            if param_diff_norm > 0 and grad_diff_norm > 0:
-                new_lr = min(new_lr, param_diff_norm / (group['dampening'] * grad_diff_norm)) + group['eps']
-
-            group['theta'] = new_lr / group['lr']
+            group['theta'] = new_lr / lr
             group['lr'] = new_lr
 
             group['prev_param_norm'].copy_(group['curr_param_norm'])
@@ -491,7 +496,7 @@ class ASGD(BaseOptimizer):
                     fixed_decay=group['fixed_decay'],
                 )
 
-                p.add_(grad, alpha=-new_lr)
+                p.addcmul_(grad, new_lr, value=-1.0)
 
         return loss
 

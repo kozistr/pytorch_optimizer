@@ -5,7 +5,8 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.distributed import reduced
+from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_copy_, group_tensors_by_device_and_dtype
 
 
 class NovoGrad(BaseOptimizer):
@@ -95,7 +96,7 @@ class NovoGrad(BaseOptimizer):
             torch._foreach_neg_(grads)
 
         if not first_update:
-            squares = [grad.pow(2).sum() for grad in grads]
+            squares = [reduced(grad.pow(2).sum()) for grad in grads]
             torch._foreach_lerp_(state['grads_ema'], squares, weight=1.0 - beta2)
 
         de_noms = torch._foreach_sqrt(state['grads_ema'])
@@ -108,7 +109,7 @@ class NovoGrad(BaseOptimizer):
 
         moments = state['moments']
         if first_update:
-            torch._foreach_copy_(moments, grads)
+            foreach_copy_(moments, grads)
         else:
             if group['grad_averaging']:
                 torch._foreach_mul_(grads, 1.0 - beta1)
@@ -139,7 +140,7 @@ class NovoGrad(BaseOptimizer):
                 first_updates = [not self.state[p] for p in params]
                 for p, grad, first in zip(params, grads, first_updates):
                     if first:
-                        self.state[p]['grads_ema'] = grad.pow(2).sum()
+                        self.state[p]['grads_ema'] = reduced(grad.pow(2).sum())
                         self.state[p]['moments'] = torch.zeros_like(p)
                 for first in (True, False):
                     selected = [p for p, initial in zip(params, first_updates) if initial == first]
@@ -159,7 +160,7 @@ class NovoGrad(BaseOptimizer):
 
                 state = self.state[p]
                 first_update = len(state) == 0
-                grad_p2 = grad.pow(2).sum()
+                grad_p2 = reduced(grad.pow(2).sum())
 
                 if first_update:
                     state['grads_ema'] = grad_p2

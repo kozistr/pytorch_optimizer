@@ -7,6 +7,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.matrix import batched_power_iteration, compute_power_newton_db
 
 
@@ -157,13 +158,13 @@ class DASH(BaseOptimizer):
             if len(state) == 0:
                 state['blocks'] = []
 
-                shape = p.squeeze().shape
+                shape = [size for size in p.shape if size != 1]
                 state['shape'] = (shape[0], math.prod(shape[1:])) if len(shape) > 1 else (p.numel(), 1)
                 state['one_sided'] = len(shape) < 2
 
                 dtype = torch.float64 if p.dtype == torch.float64 else torch.float32
 
-                for _, block in self.partition(p.grad.reshape(state['shape']), group['block_size']):
+                for _, block in self.partition(full_tensor(p.grad).reshape(state['shape']), group['block_size']):
                     batch, rows, cols = block.shape
 
                     sizes = (
@@ -296,10 +297,10 @@ class DASH(BaseOptimizer):
 
                 state = self.state[p]
 
-                grad = p.grad.reshape(state['shape'])
+                grad = full_tensor(p.grad).reshape(state['shape'])
                 self.maximize_gradient(grad, self.maximize)
 
-                matrix = p.reshape(state['shape'])
+                matrix = full_tensor(p).reshape(state['shape'])
 
                 for (bounds, block), block_state in zip(self.partition(grad, group['block_size']), state['blocks']):
                     direction = self.update_block(block, block_state, state['one_sided'], group)
@@ -321,6 +322,6 @@ class DASH(BaseOptimizer):
                     region.add_(direction, alpha=-group['lr'])
 
                 if matrix.data_ptr() != p.data_ptr():
-                    p.copy_(matrix.reshape_as(p))
+                    p.copy_(shard_like(matrix.reshape_as(p), p))
 
         return loss

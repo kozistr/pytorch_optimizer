@@ -8,8 +8,10 @@ from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.agc import agc
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_addcdiv_,
+    foreach_copy_,
     group_tensors_by_device_and_dtype,
 )
 from pytorch_optimizer.optimizer.utils.gradient import normalize_gradient, unit_norm
@@ -359,7 +361,7 @@ class Ranger21(BaseOptimizer):
             group_size, variance_sums = self._preprocess_group(group)
             param_size += group_size
             for variance_sum in variance_sums:
-                variance_ma_sum += variance_sum
+                variance_ma_sum += full_tensor(variance_sum)
 
         if param_size == 0:
             raise ZeroParameterSizeError
@@ -416,7 +418,7 @@ class Ranger21(BaseOptimizer):
                     torch._foreach_lerp_(
                         params, state_dict['lookahead_params'], weight=1.0 - self.lookahead_blending_alpha
                     )
-                    torch._foreach_copy_(state_dict['lookahead_params'], params)
+                    foreach_copy_(state_dict['lookahead_params'], params)
                     continue
                 for p in group['params']:
                     if p.grad is None:

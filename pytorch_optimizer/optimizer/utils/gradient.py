@@ -6,7 +6,9 @@ from torch.distributed import all_reduce
 from torch.nn.utils import clip_grad_norm_
 
 from pytorch_optimizer.base.type import ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced
 from pytorch_optimizer.optimizer.utils.foreach import has_foreach_support
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 def normalize_gradient(x: torch.Tensor, use_channels: bool = False, epsilon: float = 1e-8) -> None:
@@ -55,17 +57,12 @@ def clip_grad_norm(
     # make sure any generators are expanded
     parameters = cast(list, list(parameters))
 
-    # if syncing we need to manually perform the clipping so that we aggregate properly
-    if max_norm > 0 and not sync:
+    if max_norm > 0 and not sync and not any(has_dtensor and isinstance(p, DTensor) for p in parameters):
         return clip_grad_norm_(parameters, max_norm)
 
-    norm_sq = get_global_gradient_norm([{'params': parameters}])
-    if sync:  # pragma: no cover
-        # also need to get the norms from all the other sharded works in FSDP
-        all_reduce(norm_sq)
-
+    norm_sq = get_global_gradient_norm([{'params': parameters}], sync=sync)
     grad_norm = norm_sq.sqrt_().squeeze_(0)
-    if max_norm > 0:  # pragma: no cover
+    if max_norm > 0:
         clip_coefficient = (max_norm / (grad_norm + 1e-6)).clamp_(max=1.0)
         for p in parameters:
             if p.grad is not None:
@@ -101,7 +98,7 @@ def unit_norm(x: torch.Tensor, norm: float = 2.0) -> torch.Tensor:
     else:
         dim = tuple(range(1, x_len))
 
-    return x.norm(p=norm, dim=dim, keepdim=keep_dim)
+    return reduced(x.norm(p=norm, dim=dim, keepdim=keep_dim))
 
 
 @torch.no_grad()
@@ -110,6 +107,7 @@ def get_global_gradient_norm(
     device: torch.device | None = None,
     *,
     weight_adaptive: bool = False,
+    sync: bool = False,
 ) -> torch.Tensor:
     """Return the sum of squared L2 gradient norms across parameter groups.
 
@@ -117,6 +115,7 @@ def get_global_gradient_norm(
         param_groups: Optimizer parameter groups, or None for no parameters.
         device: Output device. Defaults to the first parameter's device, or CPU for empty groups.
         weight_adaptive: Weight gradients by absolute parameter values for groups with `adaptive=True`.
+        sync: Sum local squared norms across ranks. DTensor norms already include all shards.
 
     Returns:
         torch.Tensor: Squared global norm as a single element float32 tensor.
@@ -125,6 +124,7 @@ def get_global_gradient_norm(
     param_groups = param_groups or []
     device = device or next((p.device for group in param_groups for p in group['params']), torch.device('cpu'))
     grads: list[torch.Tensor] = []
+    sharded: list[torch.Tensor] = []
     for group in param_groups:
         adaptive = weight_adaptive and group.get('adaptive', False)
         for p in group['params']:
@@ -137,8 +137,23 @@ def get_global_gradient_norm(
                     grad = grad.float()
                 grad = grad * p.abs()
 
-            grads.append(grad)
+            if has_dtensor and isinstance(grad, DTensor):
+                sharded.append(grad)
+            else:
+                grads.append(grad)
 
+    if sharded and not grads:
+        return _squared_norm(sharded, device)
+
+    norm_sq = _squared_norm(grads, device)
+    if sync:
+        all_reduce(norm_sq)
+    if sharded:
+        norm_sq.add_(_squared_norm(sharded, device))
+    return norm_sq
+
+
+def _squared_norm(grads: list[torch.Tensor], device: torch.device) -> torch.Tensor:
     if not grads:
         return torch.zeros(1, dtype=torch.float32, device=device)
 
@@ -147,5 +162,5 @@ def get_global_gradient_norm(
         if has_foreach_support(grads) and grads[0].dtype not in (torch.float16, torch.bfloat16)
         else [(grad.float() if grad.dtype in (torch.float16, torch.bfloat16) else grad).norm() for grad in grads]
     )
-    squared_norms = torch.stack([norm.to(device) for norm in norms]).float().square_()
+    squared_norms = full_tensor(torch.stack([norm.to(device) for norm in norms])).float().square_()
     return squared_norms.sum().reshape(1)

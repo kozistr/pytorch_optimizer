@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 
 
@@ -92,8 +93,8 @@ class RACS(BaseOptimizer):
                 elif grad.ndim > 2:
                     grad = grad.reshape(len(grad), -1)
 
-                state['s'] = torch.zeros(grad.size(0), dtype=grad.dtype, device=grad.device)
-                state['q'] = torch.ones(grad.size(1), dtype=grad.dtype, device=grad.device)
+                state['s'] = grad.new_zeros(grad.size(0))
+                state['q'] = torch.ones_like(grad.mean(dim=0))
                 state['theta'] = torch.zeros((), dtype=grad.dtype, device=grad.device)
 
     def _step_foreach(
@@ -115,14 +116,14 @@ class RACS(BaseOptimizer):
 
         squares = torch._foreach_pow(grads, 2)
         torch._foreach_lerp_(state['s'], [value.mean(dim=1) for value in squares], weight=1.0 - group['beta'])
-        torch._foreach_lerp_(state['q'], [value.mean(dim=0) for value in squares], weight=1.0 - group['beta'])
+        torch._foreach_lerp_(state['q'], [reduced(value.mean(dim=0)) for value in squares], weight=1.0 - group['beta'])
 
         for p, grad, s, q, theta, has_state in zip(params, grads, state['s'], state['q'], state['theta'], initialized):
             s_sq = s.add(group['eps']).sqrt_().unsqueeze(1)
             q_sq = q.add(group['eps']).sqrt_().unsqueeze(0)
 
             grad_hat = grad / (s_sq * q_sq)
-            grad_hat_norm = torch.norm(grad_hat)
+            grad_hat_norm = full_tensor(torch.norm(grad_hat))
             threshold = (
                 group['gamma'] / (grad_hat_norm / (theta + group['eps'])).clamp_min(group['gamma'])
                 if has_state
@@ -130,7 +131,7 @@ class RACS(BaseOptimizer):
             )
 
             theta.copy_(grad_hat_norm * threshold)
-            foreach_add_([p], [grad_hat.view_as(p)], alpha=-group['lr'] * group['alpha'] * threshold)
+            foreach_add_([p], [shard_like(grad_hat.view_as(p), p)], alpha=-group['lr'] * group['alpha'] * threshold)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -190,24 +191,22 @@ class RACS(BaseOptimizer):
 
                 grad_p2 = grad.pow(2)
                 s.lerp_(grad_p2.mean(dim=1), weight=1.0 - beta)
-                q.lerp_(grad_p2.mean(dim=0), weight=1.0 - beta)
+                q.lerp_(reduced(grad_p2.mean(dim=0)), weight=1.0 - beta)
 
                 s_sq = s.add(group['eps']).sqrt_().unsqueeze(1)
                 q_sq = q.add(group['eps']).sqrt_().unsqueeze(0)
 
-                grad_hat = grad_p2
-                torch.mul(s_sq, q_sq, out=grad_hat)
-                torch.div(grad, grad_hat, out=grad_hat)
+                grad_hat = grad / (s_sq * q_sq)
 
-                grad_hat_norm = torch.norm(grad_hat)
+                grad_hat_norm = full_tensor(torch.norm(grad_hat))
                 threshold = (
-                    group['gamma'] / max(grad_hat_norm / (state['theta'] + group['eps']), group['gamma'])
+                    group['gamma'] / (grad_hat_norm / (state['theta'] + group['eps'])).clamp_min_(group['gamma'])
                     if has_state
                     else 1.0
                 )
                 state['theta'] = grad_hat_norm.mul_(threshold)
 
-                p.add_(grad_hat.view_as(p), alpha=-group['lr'] * group['alpha'] * threshold)
+                p.add_(shard_like(grad_hat.mul_(threshold).view_as(p), p), alpha=-group['lr'] * group['alpha'])
 
         return loss
 
@@ -318,7 +317,7 @@ class Alice(BaseOptimizer):
             remaining_indices = torch.argsort(vals, descending=True)[leading_basis:]
             u_c = torch.cat([u_c, vecs[:, remaining_indices]], dim=1)
 
-        indices = torch.randperm(u_c.size(1), device=q.device)[:rank - leading_basis]
+        indices = broadcast_from_rank_zero(torch.randperm(u_c.size(1), device=q.device)[:rank - leading_basis])
         u_t2 = u_c[:, indices]
 
         return torch.cat([u_t1, u_t2], dim=1).to(q.dtype)
@@ -341,12 +340,11 @@ class Alice(BaseOptimizer):
 
         c_t = math.sqrt(m - rank) * (grad - u @ sigma) / p.sqrt() if m >= rank else torch.zeros_like(grad)
 
-        n = gamma / max(torch.norm(c_t) / phi, gamma) if phi.item() > 0 else torch.ones_like(phi)
+        norm = torch.norm(c_t)
+        scale = torch.where(phi > 0, gamma / (norm / phi).clamp_min_(gamma), 1.0)
+        c_t.mul_(scale)
 
-        c_t.mul_(n)
-        phi = torch.norm(c_t)
-
-        return c_t, phi
+        return c_t, torch.norm(c_t)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -385,6 +383,7 @@ class Alice(BaseOptimizer):
                     fixed_decay=group['fixed_decay'],
                 )
 
+                grad = full_tensor(grad)
                 if grad.ndim < 2:
                     grad = grad.reshape(grad.numel(), 1)
                 elif grad.ndim > 2:
@@ -425,7 +424,7 @@ class Alice(BaseOptimizer):
                 update = u @ (m / v.sqrt().add_(group['eps']))
                 update.add_(c_t, alpha=group['alpha_c'])
 
-                p.add_(update.view_as(p), alpha=-group['lr'] * group['alpha'])
+                p.add_(shard_like(update.view_as(p), p), alpha=-group['lr'] * group['alpha'])
 
                 state['phi'] = phi
 

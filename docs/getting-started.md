@@ -128,7 +128,7 @@ optimizer = create_optimizer(model, 'adamw', lr=1e-3, fused=True)
 Check the optimizer and PyTorch version for supported devices and dtypes.
 Compilation alone does not require a `fused` argument. Benchmark after compilation warmup to compare performance.
 
-## Train Muon with FSDP2
+## Distributed training with FSDP2 and DDP
 
 FSDP2 splits model parameters, gradients, and optimizer states across GPUs to save memory.
 Use CUDA-enabled PyTorch with FSDP2 support. Each process uses one GPU.
@@ -176,6 +176,18 @@ Replace `HOST` with a hostname or IP reachable from both nodes:
 ```shell
 torchrun --nnodes=2 --nproc-per-node=2 --rdzv-backend=c10d --rdzv-endpoint=HOST:29400 --rdzv-id=muon train.py
 ```
+
+For DDP, wrap the model with `torch.nn.parallel.DistributedDataParallel(model, device_ids=[local_rank])`
+before creating the optimizer. Use the same distributed sampler and call `loss.backward()` on each rank.
+
+For either mode, follow the optimizer's usual parameter grouping and step requirements.
+
+- For `LOMO` and `AdaLOMO`, call `optimizer.fused_backward(loss, lr=lr)` in place of the backward and step calls.
+- For `LBFGS`, run the forward and backward passes inside the closure and return the loss on each rank.
+- For `SSAM` with `fisher_closure`, yield the same number of per-sample losses on every rank.
+- For `AdaHessian` and `SophiaH` with FSDP2, call `loss.backward()` and pass external diagonal Hessian estimates
+  to `optimizer.step(hessian=estimates)`. Supply one estimate per parameter in optimizer group order, using
+  full tensors or DTensors with the same placements as the parameters.
 
 For `AdaMuon`, use `'adamuon'` in `create_optimizer()` with the same setup.
 

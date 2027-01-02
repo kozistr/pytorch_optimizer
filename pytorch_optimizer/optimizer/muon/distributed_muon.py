@@ -1,12 +1,12 @@
 import math
 
 import torch
-from torch.distributed import all_gather, get_rank, get_world_size
+from torch.distributed import all_gather, broadcast, get_rank, get_world_size
 
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.type import Betas, Closure, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.muon.muon import Muon
-from pytorch_optimizer.optimizer.utils.matrix import NewtonSchulzWeights
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, NewtonSchulzWeights, has_dtensor
 from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 
 
@@ -104,6 +104,10 @@ class DistributedMuon(Muon):  # pragma: no cover
         return 'DistributedMuon'
 
     def init_group(self, group: ParamGroup, **kwargs) -> None:
+        if has_dtensor and any(isinstance(p, DTensor) for p in group['params']):
+            super().init_group(group)
+            return
+
         if 'step' not in group:
             group['step'] = 0
 
@@ -126,6 +130,9 @@ class DistributedMuon(Muon):  # pragma: no cover
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
+        if has_dtensor and any(isinstance(p, DTensor) for group in self.param_groups for p in group['params']):
+            return super().step(closure)
+
         loss: Loss = None
         if closure is not None:
             with torch.enable_grad():
@@ -184,7 +191,12 @@ class DistributedMuon(Muon):  # pragma: no cover
                         self._apply_muon_updates(group, [weight], [grad], [update])
                         store_master_weight(p, state, weight)
 
-                    all_gather(padded_params[i:i + self.world_size], padded_params[i + self.rank])  # fmt: skip
+                    batch = padded_params[i:i + self.world_size]
+                    if all(p.shape == batch[0].shape and p.dtype == batch[0].dtype for p in batch):
+                        all_gather(batch, batch[self.rank])
+                    else:
+                        for owner, p in enumerate(batch):
+                            broadcast(p, src=owner)
             else:
                 for p in group['params']:
                     grad = p.grad

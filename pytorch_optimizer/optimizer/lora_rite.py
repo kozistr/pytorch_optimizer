@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 
 
 class LoRARiteHelper:
@@ -29,7 +30,7 @@ class LoRARiteHelper:
             tensor = tensor.reshape(1)
             dim = 0
 
-        moved = torch.moveaxis(tensor, dim, -1)
+        moved = torch.moveaxis(full_tensor(tensor), dim, -1)
         return moved.reshape(-1, moved.shape[-1]), moved.shape
 
     @staticmethod
@@ -37,7 +38,7 @@ class LoRARiteHelper:
         return torch.moveaxis(tensor.reshape(shape), -1, dim)
 
     def restore_param_shape(self, tensor: torch.Tensor, param: torch.Tensor, dim: int) -> torch.Tensor:
-        _, shape = self.move_lora_dim_to_last(param, dim)
+        shape = param.movedim(dim, -1).shape if param.ndim else torch.Size([1])
         return self.restore_original_shape_and_dim(tensor, dim, shape)
 
     @staticmethod
@@ -398,10 +399,11 @@ class LoRARite(BaseOptimizer):
                 balanced_norm / right_norm - 1.0
             )
 
-        param_left.add_(helper.restore_param_shape(update_left, param_left, group['lora_l_dim']).to(param_left.dtype))
-        param_right.add_(
-            helper.restore_param_shape(update_right, param_right, group['lora_r_dim']).to(param_right.dtype)
-        )
+        for param, update, dim in (
+            (param_left, update_left, group['lora_l_dim']), (param_right, update_right, group['lora_r_dim'])
+        ):
+            direction = helper.restore_param_shape(update, param, dim).to(param.dtype)
+            param.add_(shard_like(direction, param))
 
         state['step'] += 1
         state['v_l'] = v_left
