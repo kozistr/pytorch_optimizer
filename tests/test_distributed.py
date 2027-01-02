@@ -36,7 +36,8 @@ def _check_distributed_updates(rank):
 
         def closure():
             optimizer.zero_grad()
-            loss = model(batch).square().mean()
+            # Average over samples only so both reductions give SOAP identical initial gradients.
+            loss = model(batch).square().sum() / batch.size(0)
             if name not in ('lomo', 'adalomo'):
                 loss.backward()
             return loss
@@ -74,7 +75,7 @@ def _check_distributed_updates(rank):
         train(name, reference, inputs)
         for param, expected in zip(model.parameters(), reference.parameters()):
             actual = param if isinstance(model, DistributedDataParallel) else param.full_tensor()
-            torch.testing.assert_close(actual, expected, msg=name)
+            torch.testing.assert_close(actual, expected, msg=lambda msg, name=name: f'{name} {msg}')
 
     _check_sharded_parameters(rank, mesh)
     _check_fisher_mask(rank, mesh)
