@@ -330,7 +330,8 @@ class ScalableShampoo(BaseOptimizer):
                 pre_conditioner, graft = state['pre_conditioner'], state['graft']
 
                 graft.add_statistics(grad, beta2)
-                full_grad = full_tensor(grad)
+                precondition = len(pre_conditioner.pre_conditioners) > 0
+                full_grad = full_tensor(grad) if precondition else grad
                 if group['step'] % self.statistics_compute_steps == 0:
                     pre_conditioner.add_statistics(full_grad)
 
@@ -338,16 +339,14 @@ class ScalableShampoo(BaseOptimizer):
                     pre_conditioner.compute_pre_conditioners()
 
                 graft_grad: torch.Tensor = graft.precondition_gradient(grad).mul(pre_conditioner_multiplier)
-                shampoo_grad: torch.Tensor = pre_conditioner.preconditioned_grad(full_grad)
+                shampoo_grad = pre_conditioner.preconditioned_grad(full_grad)
                 shampoo_grad = (
-                    shard_like(shampoo_grad.mul(pre_conditioner_multiplier), p)
-                    if len(pre_conditioner.pre_conditioners) > 0
-                    else graft_grad.clone()
+                    shard_like(shampoo_grad.mul(pre_conditioner_multiplier), p) if precondition else graft_grad.clone()
                 )
 
                 if self.graft_type != LayerWiseGrafting.NONE:
                     graft_norm = full_tensor(torch.linalg.norm(graft_grad))
-                    shampoo_norm = full_tensor(torch.linalg.norm(shampoo_grad))
+                    shampoo_norm = full_tensor(torch.linalg.norm(shampoo_grad)) if precondition else graft_norm
 
                     shampoo_grad.mul_(graft_norm / (shampoo_norm + 1e-16))
 

@@ -151,7 +151,7 @@ class Kron(BaseOptimizer):
             group['update_progress'] = max(0.0, progress - updates)
             do_update = updates > 0
             balance = np.random.random() < self.balance_prob and do_update
-            if do_update and 0.0 < self.balance_prob < 1.0 and torch.distributed.is_initialized():
+            if group['params'] and do_update and 0.0 < self.balance_prob < 1.0 and torch.distributed.is_initialized():
                 balance = shared_random(torch.tensor(balance, device=group['params'][0].device)).item()
 
             group['step'] += 1

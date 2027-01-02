@@ -16,7 +16,7 @@ from pytorch_optimizer.base.type import (
     ParamsT,
     State,
 )
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, layer_cosine, shared_random
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 _MOMENT_KEYS = ('exp_avg', 'momentum_buffer')
@@ -233,9 +233,7 @@ class Magma(BaseOptimizer):
                 self.maximize_gradient(gradient, maximize=maximize)
 
             if self.foreach is False or (self.foreach is None and not parameter.is_cuda):
-                cosine = torch.nn.functional.cosine_similarity(
-                    full_tensor(moment).flatten().unsqueeze(0), full_tensor(gradient).flatten().unsqueeze(0)
-                ).squeeze(0)
+                cosine = layer_cosine(moment, gradient)
                 alignment_target = torch.sigmoid(cosine.float() / self.tau)
                 alignment_state = parameter_state['alignment']
                 alignment_state.lerp_(alignment_target, 1.0 - self.alignment_ema)

@@ -8,7 +8,7 @@ from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, layer_cosine, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
@@ -39,9 +39,7 @@ def cosine_similarity_by_view(
 
     """
     if view_func is layer_view and has_dtensor and isinstance(x, DTensor):
-        x = x / reduced(x.norm()).clamp_min(eps)
-        y = y / reduced(y.norm()).clamp_min(eps)
-        return reduced((x * y).sum()).abs_().reshape(1)
+        return layer_cosine(x, y, eps).abs_().reshape(1)
 
     x = view_func(x)
     y = view_func(y)
@@ -108,7 +106,8 @@ def projection_foreach(
                 reduced((p_n * update).sum()),
             )
 
-            update.sub_(torch.where(channel | layer, p_n * radial, 0.0))
+            correction = torch.where(channel | layer, p_n * radial, 0.0)
+            update.sub_(shard_like(correction, update))
             ratio = torch.where(channel | layer, group['wd_ratio'], ratio)
 
         ratios.append(ratio)

@@ -1,7 +1,10 @@
 import math
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 
 import torch
+from torch.distributed import fsdp
+from torch.nn.modules.module import register_module_forward_hook, register_module_forward_pre_hook
 from torch.optim import SGD, Optimizer
 
 from pytorch_optimizer.base.exception import NoClosureError, NoComplexParameterError, NoSparseGradientError
@@ -85,25 +88,25 @@ class SSAM(BaseOptimizer):
             if p.grad is not None and p.grad.is_sparse:
                 raise NoSparseGradientError(str(self))
 
-    @torch.enable_grad()
-    def _accumulate_sharded_fisher(
-        self, loss: torch.Tensor, params: list[torch.Tensor], scores: list[torch.Tensor]
-    ) -> None:
-        # FSDP2 averages gradients during backward. Isolate each sample before squaring its gradient.
-        rank, world_size = torch.distributed.get_rank(), torch.distributed.get_world_size()
-        previous = [p.grad for p in params]
-        try:
-            for owner in range(world_size):
-                for p in params:
-                    p.grad = None
-                (loss * (world_size if rank == owner else 0)).backward(retain_graph=True)
-                for p, score in zip(params, scores):
-                    if p.grad is not None:
-                        grad = p.grad.float()
-                        score.addcmul_(grad, grad)
-        finally:
-            for p, grad in zip(params, previous):
-                p.grad = grad
+    @staticmethod
+    def _track_fisher_parameters(params: dict[torch.Tensor, torch.Tensor], hooks: ExitStack) -> None:
+        # FSDP2 swaps in unsharded leaves between its forward hooks.
+        pending = {}
+
+        def before(module, _inputs):
+            if isinstance(module, getattr(fsdp, 'FSDPModule', ())):
+                pending[module] = {name: p for name, p in module.named_parameters() if p in params}
+
+        def after(module, _inputs, _output):
+            original = pending.pop(module, None)
+            if not original:
+                return
+            for name, p in module.named_parameters():
+                if name in original and p is not original[name]:
+                    params[original[name]] = p
+
+        hooks.enter_context(register_module_forward_pre_hook(before))
+        hooks.enter_context(register_module_forward_hook(after))
 
     @torch.enable_grad()
     def _fisher_scores(
@@ -111,31 +114,38 @@ class SSAM(BaseOptimizer):
         params: list[torch.Tensor],
         fisher_closure: Callable[[], Iterable[torch.Tensor]],
     ) -> torch.Tensor:
-        scores = [torch.zeros_like(p, dtype=torch.float32) for p in params]
-        sharded = has_dtensor and any(isinstance(p, DTensor) for p in params)
+        sizes = [p.numel() for p in params]
+        flat = torch.zeros(sum(sizes), device=params[0].device, dtype=torch.float32)
+        scores = [score.view_as(p) for score, p in zip(flat.split(sizes), params)]
+        leaves = params
 
         num_samples = 0
-        for loss in fisher_closure():
-            num_samples += 1
-            if not loss.requires_grad:
-                continue
+        with ExitStack() as hooks:
+            if has_dtensor and any(isinstance(p, DTensor) for p in params):
+                tracked = {p: p for p in params}
+                self._track_fisher_parameters(tracked, hooks)
+                leaves = tracked.values()
 
-            if sharded:
-                self._accumulate_sharded_fisher(loss, params, scores)
-                continue
+            for loss in fisher_closure():
+                num_samples += 1
+                if not loss.requires_grad:
+                    continue
 
-            grads = torch.autograd.grad(loss, params, retain_graph=True, allow_unused=True)
-            pairs = [(score, grad.float()) for score, grad in zip(scores, grads) if grad is not None]
-            if pairs:
-                sample_scores, sample_grads = zip(*pairs)
-                torch._foreach_addcmul_(sample_scores, sample_grads, sample_grads)
+                grads = torch.autograd.grad(loss, tuple(leaves), retain_graph=True, allow_unused=True)
+                pairs = [
+                    (score, full_tensor(grad).to(score)) for score, grad in zip(scores, grads) if grad is not None
+                ]
+                if pairs:
+                    sample_scores, sample_grads = zip(*pairs)
+                    torch._foreach_addcmul_(sample_scores, sample_grads, sample_grads)
+                    del sample_grads
+                del grads, pairs
 
         if num_samples == 0:
             raise ValueError('fisher_closure must yield at least one per-sample loss')
 
         # The common 1 / num_samples factor does not affect the top-k ranking.
-        flat = torch.cat([full_tensor(score).reshape(-1).to(params[0].device) for score in scores])
-        if not sharded and torch.distributed.is_initialized():
+        if torch.distributed.is_initialized():
             torch.distributed.all_reduce(flat)
         return flat
 

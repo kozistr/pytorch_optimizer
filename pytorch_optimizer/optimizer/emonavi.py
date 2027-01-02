@@ -57,12 +57,17 @@ def get_scalar_ratio(scalar: float, use_shadow: bool) -> float:
     return 1.0 - scalar if scalar > 0.625 else 0.0
 
 
-def get_emo_drive(state: dict, loss: float | torch.Tensor, use_shadow: bool) -> tuple[float, float, float]:
+def get_emo_drive(state: dict, groups: list[ParamGroup], closure: Closure) -> tuple[float, float, float, float]:
     """Update the shared loss averages once per step and return the update scale, shadow ratio, and trust."""
-    ema = update_ema(state, loss)
+    loss = 0.0
+    if closure is not None:
+        with torch.enable_grad():
+            loss = closure()
+
+    ema = update_ema(state, mean_loss(loss, groups) if closure is not None else loss)
     scalar = compute_scalar(ema)
     coef = get_coef(scalar)
-    ratio = get_scalar_ratio(scalar, use_shadow)
+    ratio = get_scalar_ratio(scalar, any(group['use_shadow'] for group in groups))
 
     trust = math.copysign(1.0 - abs(scalar), scalar)
 
@@ -73,7 +78,7 @@ def get_emo_drive(state: dict, loss: float | torch.Tensor, use_shadow: bool) -> 
     else:
         emo_drive = 1.0
 
-    return emo_drive, ratio, trust
+    return loss, emo_drive, ratio, trust
 
 
 def prepare_emo_foreach(
@@ -224,14 +229,7 @@ class EmoNavi(BaseOptimizer):
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
-        loss = 0.0
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-
-        use_shadow = any(group['use_shadow'] for group in self.param_groups)
-        objective = mean_loss(loss, self.param_groups)
-        emo_drive, ratio, trust = get_emo_drive(self.state, objective, use_shadow)
+        loss, emo_drive, ratio, trust = get_emo_drive(self.state, self.param_groups, closure)
 
         for group in self.param_groups:
             self.init_group(group)
@@ -411,14 +409,7 @@ class EmoLynx(BaseOptimizer):
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
-        loss = 0.0
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-
-        use_shadow = any(group['use_shadow'] for group in self.param_groups)
-        objective = mean_loss(loss, self.param_groups)
-        emo_drive, ratio, trust = get_emo_drive(self.state, objective, use_shadow)
+        loss, emo_drive, ratio, trust = get_emo_drive(self.state, self.param_groups, closure)
 
         for group in self.param_groups:
             self.init_group(group)
@@ -625,14 +616,7 @@ class EmoFact(BaseOptimizer):
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
-        loss = 0.0
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-
-        use_shadow = any(group['use_shadow'] for group in self.param_groups)
-        objective = mean_loss(loss, self.param_groups)
-        emo_drive, ratio, trust = get_emo_drive(self.state, objective, use_shadow)
+        loss, emo_drive, ratio, trust = get_emo_drive(self.state, self.param_groups, closure)
 
         for group in self.param_groups:
             self.init_group(group)
