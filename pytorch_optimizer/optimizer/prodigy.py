@@ -13,6 +13,7 @@ from pytorch_optimizer.optimizer.utils.foreach import (
     group_tensors_by_device_and_dtype,
     mask_foreach_step,
 )
+from pytorch_optimizer.optimizer.utils.gradient import inner_product
 
 
 class Prodigy(BaseOptimizer):
@@ -167,7 +168,7 @@ class Prodigy(BaseOptimizer):
 
         differences = torch._foreach_sub(state['p0'], params)
         for grad, difference in zip(grads, differences):
-            value = self._inner_product(grad, difference)
+            value = inner_product(grad, difference)
             foreach_add_([d_numerator], [value], alpha=(d / d0) * d_lr)
 
         torch._foreach_mul_(state['exp_avg'], beta1)
@@ -280,7 +281,7 @@ class Prodigy(BaseOptimizer):
 
                 p0, exp_avg, exp_avg_sq = state['p0'], state['exp_avg'], state['exp_avg_sq']
 
-                d_numerator.addcmul_(self._inner_product(grad, p0 - p), (d / d0) * d_lr)
+                d_numerator.addcmul_(inner_product(grad, p0 - p), (d / d0) * d_lr)
 
                 exp_avg.mul_(beta1).addcmul_(grad, d, value=1.0 - beta1)
                 exp_avg_sq.mul_(beta2).addcmul_(grad.square(), d.square(), value=1.0 - beta2)

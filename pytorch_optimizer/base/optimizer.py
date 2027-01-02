@@ -417,13 +417,6 @@ class BaseOptimizer(ABC, Optimizer):
         return grad
 
     @staticmethod
-    def _inner_product(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-        """Compute a dot product without flattening uneven shards."""
-        if has_dtensor and isinstance(x, DTensor):
-            return (x * y).sum().full_tensor()
-        return torch.dot(x.flatten(), y.flatten())
-
-    @staticmethod
     def get_rms(x: Sequence[torch.Tensor] | torch.Tensor) -> Sequence[torch.Tensor] | torch.Tensor:
         """Compute the root mean square of a tensor or each tensor in a list."""
         if isinstance(x, torch.Tensor):
