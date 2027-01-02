@@ -97,7 +97,7 @@ def mask_foreach_step(step: Callable) -> Callable:
         result = step(group, params, *args)
 
         if active is not None:
-            torch._foreach_copy_(
+            foreach_copy_(
                 tensors,
                 [torch.where(active, tensor, old) for tensor, old in zip(tensors, originals)],
             )
@@ -224,7 +224,7 @@ def foreach_lerp_(
     dtype = torch.promote_types(tensors[0].dtype, weight.dtype)
     updates = [tensor.to(dtype=dtype) for tensor in tensors]
     torch._foreach_lerp_(updates, [end.to(dtype=dtype) for end in ends], [weight.to(dtype=dtype)] * len(tensors))
-    torch._foreach_copy_(tensors, updates)
+    foreach_copy_(tensors, updates)
 
 
 def foreach_scalar_div_(tensors: Sequence[torch.Tensor], scalar: float | torch.Tensor) -> None:
