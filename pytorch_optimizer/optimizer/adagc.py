@@ -135,7 +135,9 @@ class AdaGC(BaseOptimizer):
         clipped_grads = torch._foreach_mul(grads, ratios)
 
         torch._foreach_lerp_(
-            state['gamma'], [reduced(norm) for norm in torch._foreach_norm(clipped_grads)], weight=1.0 - group['beta']
+            state['gamma'],
+            [reduced(norm) for norm in torch._foreach_norm(clipped_grads)],
+            weight=1.0 - group['beta'],
         )
 
         torch._foreach_lerp_(state['exp_avg'], clipped_grads, weight=1.0 - beta1)

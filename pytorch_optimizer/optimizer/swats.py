@@ -5,7 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, inner_product
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 
@@ -174,10 +174,10 @@ class SWATS(BaseOptimizer):
 
                 p.add_(perturb)
 
-                pg = inner_product(perturb, grad)
+                pg = self._inner_product(perturb, grad)
 
                 if pg != 0:
-                    scaling = inner_product(perturb, perturb).div_(-pg)
+                    scaling = self._inner_product(perturb, perturb).div_(-pg)
 
                     exp_avg2 = state['exp_avg2']
                     exp_avg2.lerp_(scaling, weight=1.0 - beta2)

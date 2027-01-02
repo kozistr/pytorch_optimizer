@@ -8,7 +8,7 @@ from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, layer_cosine, reduced, shard_like
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
@@ -21,6 +21,18 @@ def channel_view(x: torch.Tensor) -> torch.Tensor:
 def layer_view(x: torch.Tensor) -> torch.Tensor:
     """Flatten a tensor to a single row."""
     return x.reshape(1, -1)
+
+
+def layer_cosine(x: torch.Tensor, y: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    """Compute the signed cosine across a layer, including uneven shards."""
+    if not has_dtensor or not isinstance(x, DTensor):
+        return cosine_similarity(x.flatten(), y.flatten(), dim=0, eps=eps)
+
+    if x.dtype in (torch.float16, torch.bfloat16):
+        x, y = x.float(), y.float()
+    statistics = torch.stack([(x * y).sum(), x.square().sum(), y.square().sum()])
+    dot, x_sq, y_sq = full_tensor(statistics).unbind()
+    return dot / (x_sq.sqrt().clamp_min(eps) * y_sq.sqrt().clamp_min(eps))
 
 
 def cosine_similarity_by_view(

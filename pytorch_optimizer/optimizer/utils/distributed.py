@@ -1,3 +1,5 @@
+import math
+
 import torch
 import torch.distributed as dist
 
@@ -22,29 +24,14 @@ def nonempty_shards(tensor: torch.Tensor) -> torch.Tensor:
     """Replicate small tensors before reductions that require at least one local element."""
     if not has_dtensor or not isinstance(tensor, DTensor) or not tensor.ndim:
         return tensor
-    if tensor.size(0) >= tensor.device_mesh.size():
-        return tensor
-
-    return tensor.redistribute(placements=[Replicate()] * tensor.device_mesh.ndim)
-
-
-def inner_product(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """Reduce over all elements without flattening uneven shards."""
-    if has_dtensor and isinstance(x, DTensor):
-        return (x * y).sum().full_tensor()
-    return torch.dot(x.flatten(), y.flatten())
-
-
-def layer_cosine(x: torch.Tensor, y: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
-    """Compute a signed cosine using scalar reductions for sharded tensors."""
-    if not has_dtensor or not isinstance(x, DTensor):
-        return torch.nn.functional.cosine_similarity(x.flatten(), y.flatten(), dim=0, eps=eps)
-
-    if x.dtype in (torch.float16, torch.bfloat16):
-        x, y = x.float(), y.float()
-    statistics = torch.stack([(x * y).sum(), x.square().sum(), y.square().sum()])
-    dot, x_sq, y_sq = full_tensor(statistics).unbind()
-    return dot / (x_sq.sqrt().clamp_min(eps) * y_sq.sqrt().clamp_min(eps))
+    for axis, placement in enumerate(tensor.placements):
+        if not placement.is_shard():
+            continue
+        size = tensor.size(placement.dim)
+        ranks = tensor.device_mesh.size(axis)
+        if size <= (ranks - 1) * math.ceil(size / ranks):
+            return tensor.redistribute(placements=[Replicate()] * tensor.device_mesh.ndim)
+    return tensor
 
 
 def reduced(tensor: torch.Tensor) -> torch.Tensor:

@@ -12,7 +12,7 @@ from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGr
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.adaptive import update_adaptive_distance
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, inner_product
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_copy_,
@@ -531,7 +531,7 @@ class DAdaptAdam(BaseOptimizer):
         torch._foreach_add_(de_noms, group['eps'])
 
         for grad, s, de_nom in zip(grads, state['s'], de_noms):
-            value = inner_product(grad, s.div(de_nom))
+            value = self._inner_product(grad, s.div(de_nom))
             foreach_add_([numerator_acc], [value], alpha=d_lr)
 
         torch._foreach_mul_(state['exp_avg'], beta1)
@@ -643,7 +643,7 @@ class DAdaptAdam(BaseOptimizer):
                     )
 
                 de_nom = exp_avg_sq.sqrt().add_(group['eps'])
-                numerator_acc.add_(inner_product(grad, s.div(de_nom)), alpha=d_lr)
+                numerator_acc.add_(self._inner_product(grad, s.div(de_nom)), alpha=d_lr)
 
                 exp_avg.mul_(beta1).add_(grad, alpha=d_lr * (1.0 - beta1))
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
@@ -822,7 +822,7 @@ class DAdaptSGD(BaseOptimizer):
         )
 
         for grad, s in zip(grads, state['s']):
-            value = inner_product(grad, s)
+            value = self._inner_product(grad, s)
             foreach_add_([numerator_weighted], [value], alpha=d_lr)
 
         foreach_add_(state['s'], grads, alpha=d_lr)
@@ -908,7 +908,7 @@ class DAdaptSGD(BaseOptimizer):
                 )
 
                 s = state['s']
-                numerator_weighted.add_(inner_product(grad, s), alpha=d_lr)
+                numerator_weighted.add_(self._inner_product(grad, s), alpha=d_lr)
 
                 s.add_(grad, alpha=d_lr)
                 sk_sq.add_(full_tensor(s.pow(2).sum()))
@@ -1389,7 +1389,7 @@ class DAdaptLion(BaseOptimizer):
         foreach_add_(state['exp_avg'], grads, alpha=(1.0 - beta2) * d_lr)
 
         for update, s in zip(updates, state['s']):
-            value = inner_product(update, s)
+            value = self._inner_product(update, s)
             foreach_add_([numerator_accumulator], [value], alpha=d_lr)
 
         torch._foreach_mul_(state['s'], beta2_sq)
@@ -1468,7 +1468,7 @@ class DAdaptLion(BaseOptimizer):
 
                 exp_avg.mul_(beta2).add_(grad, alpha=(1.0 - beta2) * d_lr)
 
-                numerator_accumulator.add_(inner_product(update, s), alpha=d_lr)
+                numerator_accumulator.add_(self._inner_product(update, s), alpha=d_lr)
                 s.mul_(beta2_sq).add_(update, alpha=(1.0 - beta2_sq) * d_lr)
 
                 sk_l1.add_(full_tensor(s.abs().sum()))

@@ -3,7 +3,6 @@ from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 
 import torch
-from torch.distributed import fsdp
 from torch.nn.modules.module import register_module_forward_hook, register_module_forward_pre_hook
 from torch.optim import SGD, Optimizer
 
@@ -90,23 +89,21 @@ class SSAM(BaseOptimizer):
 
     @staticmethod
     def _track_fisher_parameters(params: dict[torch.Tensor, torch.Tensor], hooks: ExitStack) -> None:
-        # FSDP2 swaps in unsharded leaves between its forward hooks.
-        pending = {}
+        # Grouped FSDP2 layers can unshard a parameter before its own forward begins.
+        originals = {}
 
-        def before(module, _inputs):
-            if isinstance(module, getattr(fsdp, 'FSDPModule', ())):
-                pending[module] = {name: p for name, p in module.named_parameters() if p in params}
+        def track(module, *_):
+            if module not in originals:
+                for child in module.modules():
+                    originals[child] = {name: p for name, p in child.named_parameters(recurse=False) if p in params}
 
-        def after(module, _inputs, _output):
-            original = pending.pop(module, None)
-            if not original:
-                return
-            for name, p in module.named_parameters():
-                if name in original and p is not original[name]:
-                    params[original[name]] = p
+            for name, original in originals[module].items():
+                current = module.get_parameter(name)
+                if current is not original:
+                    params[original] = current
 
-        hooks.enter_context(register_module_forward_pre_hook(before))
-        hooks.enter_context(register_module_forward_hook(after))
+        hooks.enter_context(register_module_forward_pre_hook(track))
+        hooks.enter_context(register_module_forward_hook(track))
 
     @torch.enable_grad()
     def _fisher_scores(

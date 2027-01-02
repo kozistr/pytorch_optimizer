@@ -5,7 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, inner_product
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_addcdiv_,
@@ -167,7 +167,7 @@ class Prodigy(BaseOptimizer):
 
         differences = torch._foreach_sub(state['p0'], params)
         for grad, difference in zip(grads, differences):
-            value = inner_product(grad, difference)
+            value = self._inner_product(grad, difference)
             foreach_add_([d_numerator], [value], alpha=(d / d0) * d_lr)
 
         torch._foreach_mul_(state['exp_avg'], beta1)
@@ -281,7 +281,7 @@ class Prodigy(BaseOptimizer):
 
                 p0, exp_avg, exp_avg_sq = state['p0'], state['exp_avg'], state['exp_avg_sq']
 
-                d_numerator.add_(inner_product(grad, (p0 - p)), alpha=(d / d0) * d_lr)
+                d_numerator.add_(self._inner_product(grad, p0 - p), alpha=(d / d0) * d_lr)
 
                 exp_avg.mul_(beta1).add_(grad, alpha=d * (1.0 - beta1))
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=d * d * (1.0 - beta2))

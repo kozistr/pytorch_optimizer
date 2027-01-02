@@ -16,7 +16,8 @@ from pytorch_optimizer.base.type import (
     ParamsT,
     State,
 )
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, layer_cosine, shared_random
+from pytorch_optimizer.optimizer.adamp import layer_cosine
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shared_random
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 _MOMENT_KEYS = ('exp_avg', 'momentum_buffer')

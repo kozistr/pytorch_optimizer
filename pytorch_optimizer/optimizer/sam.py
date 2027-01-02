@@ -14,7 +14,7 @@ from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, OptimizerType, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
 from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like, shared_random
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_copy_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 from pytorch_optimizer.optimizer.utils.model import disable_running_stats, enable_running_stats
 
@@ -154,7 +154,7 @@ class SAM(BaseOptimizer):
                 saved = [self.state[p].pop('old_p') for p in params]
 
                 for batch in group_tensors_by_device_and_dtype(params, saved):
-                    torch._foreach_copy_(batch['params'], batch['grads'])
+                    foreach_copy_(batch['params'], batch['grads'])
 
                 continue
 
@@ -586,7 +586,7 @@ class WSAM(BaseOptimizer):
                     for p, update in zip(batch['params'], sharpness):
                         self.state[p]['sharpness'] = update
 
-                    torch._foreach_copy_(batch['grads'], batch['old_grads'])
+                    foreach_copy_(batch['grads'], batch['old_grads'])
                 else:
                     torch._foreach_lerp_(batch['grads'], batch['old_grads'], weight=1.0 - group['alpha'])
 
@@ -1072,7 +1072,7 @@ class LookSAM(BaseOptimizer):
         saved = [self.state[p].pop('old_p') for p in saved_params]
 
         for batch in group_tensors_by_device_and_dtype(saved_params, saved):
-            torch._foreach_copy_(batch['params'], batch['grads'])
+            foreach_copy_(batch['params'], batch['grads'])
 
         params, grads, previous = [], [], []
         full_step = step % self.k == 0
@@ -1304,7 +1304,7 @@ class FriendlySAM(BaseOptimizer):
                 saved = [self.state[p].pop('old_p') for p in params]
 
                 for batch in group_tensors_by_device_and_dtype(params, saved):
-                    torch._foreach_copy_(batch['params'], batch['grads'])
+                    foreach_copy_(batch['params'], batch['grads'])
 
                 continue
 
