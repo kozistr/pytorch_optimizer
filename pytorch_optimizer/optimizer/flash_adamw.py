@@ -1,4 +1,6 @@
 import math
+from collections import defaultdict
+from collections.abc import Iterable
 from typing import Any
 
 import torch
@@ -281,11 +283,10 @@ class FlashAdamW(BaseOptimizer):
         if not self.check_numerics or p.dtype == torch.float32 or lr == 0.0:
             return
 
-        max_abs = self.param_absmax.get(id(p))
-        if max_abs is None:
-            max_abs = float(nonempty_shards(p.detach()).abs().max().item()) if p.numel() > 0 else 0.0
-            self.param_absmax[id(p)] = max_abs
+        if id(p) not in self.param_absmax:
+            self._cache_param_stats([p])
 
+        max_abs = self.param_absmax[id(p)]
         if max_abs <= 0.0 or not math.isfinite(max_abs):
             return
 
@@ -350,12 +351,20 @@ class FlashAdamW(BaseOptimizer):
         if 'error_bits' in state:
             state['error_bits'].copy_(compute_ecc_bits(value, p, master_byte_width))
 
+    def _cache_param_stats(self, params: Iterable[torch.Tensor]) -> None:
+        by_device = defaultdict(list)
+        for p in params:
+            if p.numel() == 0:
+                self.param_absmax[id(p)] = 0.0
+                continue
+            by_device[p.device].append(p)
+
+        for batch in by_device.values():
+            maxima = [full_tensor(nonempty_shards(p.detach()).abs().max()) for p in batch]
+            self.param_absmax.update(zip(map(id, batch), torch.stack(maxima).tolist()))
+
     def recompute_param_stats(self) -> None:
-        for group in self.param_groups:
-            for p in group['params']:
-                self.param_absmax[id(p)] = (
-                    float(nonempty_shards(p.detach()).abs().max().item()) if p.numel() > 0 else 0.0
-                )
+        self._cache_param_stats(p for group in self.param_groups for p in group['params'])
 
     def _step_foreach(
         self,
@@ -466,6 +475,12 @@ class FlashAdamW(BaseOptimizer):
                     self._step_foreach(
                         group, batch['params'], batch['grads'], batch, bias_correction1, bias_correction2
                     )
+
+            if self.check_numerics and group['lr'] != 0.0:
+                self._cache_param_stats(
+                    p for p in group['params']
+                    if p.grad is not None and p.dtype != torch.float32 and id(p) not in self.param_absmax
+                )
 
             for p in group['params']:
                 if p.grad is None or p in batched_params:

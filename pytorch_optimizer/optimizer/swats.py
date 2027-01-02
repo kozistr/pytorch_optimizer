@@ -114,7 +114,7 @@ class SWATS(BaseOptimizer):
                 bias_correction1=bias_correction1,
             )
 
-            next_lr: float | None = None
+            rates = []
 
             if self.can_use_foreach(
                 group, group.get('foreach'), dtypes=(torch.float32, torch.float64), default_on_cuda=True
@@ -176,26 +176,32 @@ class SWATS(BaseOptimizer):
 
                 pg = self._inner_product(perturb, grad)
 
-                if pg != 0:
-                    scaling = self._inner_product(perturb, perturb).div_(-pg)
+                valid = pg != 0
+                scaling = self._inner_product(perturb, perturb) / torch.where(valid, -pg, 1.0)
+                exp_avg2 = state['exp_avg2']
+                exp_avg2.copy_(torch.where(valid, exp_avg2.lerp(scaling, 1.0 - beta2), exp_avg2))
 
-                    exp_avg2 = state['exp_avg2']
-                    exp_avg2.lerp_(scaling, weight=1.0 - beta2)
+                if group['step'] > 1:
+                    corrected = exp_avg2.squeeze(0) / bias_correction2
+                    eligible = valid & (corrected > 0) & torch.isclose(corrected, scaling, rtol=group['eps'])
+                    rates.append(torch.where(eligible, corrected, 0.0))
 
-                    corrected_exp_avg = exp_avg2 / bias_correction2
-
-                    if (
-                        group['step'] > 1
-                        and corrected_exp_avg > 0.0
-                        and corrected_exp_avg.allclose(scaling, rtol=group['eps'])
-                    ):
-                        next_lr = corrected_exp_avg.item()
-
-            if next_lr is not None:
-                group['phase'] = 'sgd'
-                group['lr'] = next_lr
+            self._maybe_switch_to_sgd(group, rates)
 
         return loss
+
+    @staticmethod
+    def _maybe_switch_to_sgd(group: ParamGroup, rates: list[torch.Tensor]) -> None:
+        if not rates:
+            return
+
+        # The last eligible parameter determines the learning rate for the group.
+        values = torch.stack([rate.to(rates[0].device) for rate in reversed(rates)])
+        index = (values > 0).to(torch.int8).argmax(dim=0, keepdim=True)
+        lr = values.gather(0, index).item()
+        if lr > 0:
+            group['phase'] = 'sgd'
+            group['lr'] = lr
 
     def _step_foreach_group(self, group: ParamGroup, step_size: float, bias_correction2: float) -> None:
         keys = ['exp_avg', 'exp_avg_sq', 'exp_avg2']
@@ -204,7 +210,7 @@ class SWATS(BaseOptimizer):
             keys.append('max_exp_avg_sq')
 
         params, grads, state = self.collect_trainable_params(group, self.state, keys)
-        candidates, positions, rates = [], [], {}
+        rates = {}
         beta1, beta2 = group['betas']
 
         for batch in group_tensors_by_device_and_dtype(params, grads, state):
@@ -258,16 +264,6 @@ class SWATS(BaseOptimizer):
 
             if group['step'] > 1:
                 eligible = valid & (corrected > 0) & torch.isclose(corrected, scaling, rtol=group['eps'])
-                candidates.extend(eligible.unbind())
-                positions.extend(batch['indices'])
-                rates.update(zip(batch['indices'], corrected.unbind()))
+                rates.update(zip(batch['indices'], torch.where(eligible, corrected, 0.0).unbind()))
 
-        if candidates:
-            device = candidates[0].device
-            eligible = torch.stack([candidate.to(device) for candidate in candidates])
-            indices = torch.tensor(positions, device=device)
-            index = int(torch.where(eligible, indices, -1).amax().item())
-
-            if index >= 0:
-                group['phase'] = 'sgd'
-                group['lr'] = rates[index].item()
+        self._maybe_switch_to_sgd(group, [rates[index] for index in range(len(rates))])

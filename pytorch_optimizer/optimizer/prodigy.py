@@ -224,10 +224,9 @@ class Prodigy(BaseOptimizer):
         bias_correction: float = (bias_correction1 / bias_correction2_sq) if group['bias_correction'] else 1.0
 
         d, d0 = group['d'], group['d0']
-        if compiled:
-            d = torch.as_tensor(d, device=device, dtype=d_de_nom.dtype).reshape(())
+        d = torch.as_tensor(d, device=device, dtype=d_de_nom.dtype).reshape(())
 
-        d_lr: float = d * group['lr'] / bias_correction
+        d_lr = (d * group['lr'] / bias_correction).reshape(())
         batches: dict[int, list[dict]] = {}
         has_scalar_update = False
 
@@ -281,32 +280,19 @@ class Prodigy(BaseOptimizer):
 
                 p0, exp_avg, exp_avg_sq = state['p0'], state['exp_avg'], state['exp_avg_sq']
 
-                d_numerator.add_(self._inner_product(grad, p0 - p), alpha=(d / d0) * d_lr)
+                d_numerator.addcmul_(self._inner_product(grad, p0 - p), (d / d0) * d_lr)
 
-                exp_avg.mul_(beta1).add_(grad, alpha=d * (1.0 - beta1))
-                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=d * d * (1.0 - beta2))
+                exp_avg.mul_(beta1).addcmul_(grad, d, value=1.0 - beta1)
+                exp_avg_sq.mul_(beta2).addcmul_(grad.square(), d.square(), value=1.0 - beta2)
 
                 s = state['s']
-                s.mul_(beta3).add_(grad, alpha=(d / d0) * (d if group['safeguard_warmup'] else d_lr))
+                s.mul_(beta3).addcmul_(grad, (d / d0) * (d if group['safeguard_warmup'] else d_lr))
 
                 d_de_nom.add_(full_tensor(s.abs().sum()))
 
-        active = None
-        if compiled:
-            adapt = self._get_step(self.get_adapt_distance)
-            d, d_max, d_hat, active = adapt(group, [d], (d_numerator, d_de_nom))
-        else:
-            if d_de_nom == 0:
-                return loss
-
-            d_hat = (group['d_coef'] * d_numerator / d_de_nom).item()
-            if d == group['d0']:
-                d = max(d, d_hat)
-
-            d_max = max(group['d_max'], d_hat)
-            d = min(d_max, d * group['growth_rate'])
-
-        if has_scalar_update and active is not None and not active:
+        adapt = self._get_step(self.get_adapt_distance)
+        d, d_max, d_hat, active = adapt(group, [d], (d_numerator, d_de_nom))
+        if (not compiled or has_scalar_update) and not active:
             return loss
 
         for group in self.param_groups:
@@ -338,9 +324,9 @@ class Prodigy(BaseOptimizer):
 
                 if group['eps'] is not None:
                     de_nom.add_(d * group['eps'])
-                    p.addcdiv_(exp_avg, de_nom, value=-d_lr)
+                    p.addcmul_(exp_avg / de_nom, d_lr, value=-1.0)
                 else:
                     update = exp_avg.atan2(de_nom)
-                    p.add_(update, alpha=-d_lr)
+                    p.addcmul_(update, d_lr, value=-1.0)
 
         return loss

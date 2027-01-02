@@ -200,13 +200,13 @@ class RACS(BaseOptimizer):
 
                 grad_hat_norm = full_tensor(torch.norm(grad_hat))
                 threshold = (
-                    group['gamma'] / max(grad_hat_norm / (state['theta'] + group['eps']), group['gamma'])
+                    group['gamma'] / (grad_hat_norm / (state['theta'] + group['eps'])).clamp_min_(group['gamma'])
                     if has_state
                     else 1.0
                 )
                 state['theta'] = grad_hat_norm.mul_(threshold)
 
-                p.add_(shard_like(grad_hat.view_as(p), p), alpha=-group['lr'] * group['alpha'] * threshold)
+                p.add_(shard_like(grad_hat.mul_(threshold).view_as(p), p), alpha=-group['lr'] * group['alpha'])
 
         return loss
 
@@ -340,12 +340,11 @@ class Alice(BaseOptimizer):
 
         c_t = math.sqrt(m - rank) * (grad - u @ sigma) / p.sqrt() if m >= rank else torch.zeros_like(grad)
 
-        n = gamma / max(torch.norm(c_t) / phi, gamma) if phi.item() > 0 else torch.ones_like(phi)
+        norm = torch.norm(c_t)
+        scale = torch.where(phi > 0, gamma / (norm / phi).clamp_min_(gamma), 1.0)
+        c_t.mul_(scale)
 
-        c_t.mul_(n)
-        phi = torch.norm(c_t)
-
-        return c_t, phi
+        return c_t, torch.norm(c_t)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:

@@ -86,12 +86,12 @@ class AliG(BaseOptimizer):
                 state['momentum_buffer'] = torch.zeros_like(p)
 
     @torch.no_grad()
-    def compute_step_size(self, loss: float) -> float:
+    def compute_step_size(self, loss: float | torch.Tensor) -> torch.Tensor:
         """Divide the loss by the sum of squared gradient norms plus a stability term."""
         global_grad_norm = get_global_gradient_norm(self.param_groups)
         global_grad_norm.add_(1e-6)
 
-        return float(mean_loss(loss, self.param_groups)) / global_grad_norm.item()
+        return (mean_loss(loss, self.param_groups) / global_grad_norm).reshape(())
 
     def _step_foreach(
         self,
@@ -124,7 +124,7 @@ class AliG(BaseOptimizer):
 
         loss = closure()
 
-        un_clipped_step_size: float = self.compute_step_size(loss)
+        unclipped = self.compute_step_size(loss)
 
         for group in self.param_groups:
             momentum = group['momentum']
@@ -132,9 +132,9 @@ class AliG(BaseOptimizer):
             self.init_group(group, momentum=momentum)
             group['step'] += 1
 
-            step_size = group['step_size'] = (
-                min(un_clipped_step_size, group['max_lr']) if group['max_lr'] is not None else un_clipped_step_size
-            )
+            max_lr = group['max_lr']
+            step_size = unclipped.clamp_max(max_lr).reshape(()) if max_lr is not None else unclipped
+            group['step_size'] = step_size
 
             if self.can_use_foreach(group, group.get('foreach')):
                 params, grads, state_dict = self.collect_trainable_params(
@@ -163,14 +163,14 @@ class AliG(BaseOptimizer):
 
                 p, grad, buffer = self.view_as_real(p, grad, state.get('momentum_buffer', None))
 
-                p.add_(grad, alpha=-step_size)
+                p.addcmul_(grad, step_size, value=-1.0)
 
                 if buffer is not None:
                     if group['adjusted_momentum']:
                         buffer.mul_(momentum).sub_(grad)
-                        p.add_(buffer, alpha=step_size * momentum)
+                        p.addcmul_(buffer, step_size, value=momentum)
                     else:
-                        buffer.mul_(momentum).add_(grad, alpha=-step_size)
+                        buffer.mul_(momentum).addcmul_(grad, step_size, value=-1.0)
                         p.add_(buffer, alpha=momentum)
 
             if self.projection_fn is not None:

@@ -147,7 +147,7 @@ class ApolloDQN(BaseOptimizer):
 
         if weight_decay > 0.0 and group['weight_decay_type'] != 'l2':
             if group['weight_decay_type'] == 'stable':
-                decays = [weight_decay / de_nom.mean() for de_nom in de_noms]
+                decays = [weight_decay / reduced(de_nom.mean()) for de_nom in de_noms]
                 torch._foreach_addcmul_(updates, params, decays)
             else:
                 torch._foreach_add_(updates, params, alpha=weight_decay)
@@ -226,11 +226,10 @@ class ApolloDQN(BaseOptimizer):
                 d_p.copy_(exp_avg_grad.div(de_nom))
 
                 if weight_decay > 0.0 and group['weight_decay_type'] != 'l2':
-                    decay = weight_decay
                     if group['weight_decay_type'] == 'stable':
-                        decay = weight_decay / de_nom.mean().item()
-
-                    d_p.add_(p, alpha=decay)
+                        d_p.addcmul_(p, reduced(de_nom.mean()).reciprocal_(), value=weight_decay)
+                    else:
+                        d_p.add_(p, alpha=weight_decay)
 
                 p.add_(d_p, alpha=-current_lr)
 
