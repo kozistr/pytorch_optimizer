@@ -20,9 +20,12 @@ def local_tensor(tensor: torch.Tensor) -> torch.Tensor:
 
 def nonempty_shards(tensor: torch.Tensor) -> torch.Tensor:
     """Replicate small tensors before reductions that require at least one local element."""
-    if has_dtensor and isinstance(tensor, DTensor) and tensor.ndim and tensor.size(0) < tensor.device_mesh.size():
-        return tensor.redistribute(placements=[Replicate()] * tensor.device_mesh.ndim)
-    return tensor
+    if not has_dtensor or not isinstance(tensor, DTensor) or not tensor.ndim:
+        return tensor
+    if tensor.size(0) >= tensor.device_mesh.size():
+        return tensor
+
+    return tensor.redistribute(placements=[Replicate()] * tensor.device_mesh.ndim)
 
 
 def inner_product(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -34,26 +37,32 @@ def inner_product(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
 
 def reduced(tensor: torch.Tensor) -> torch.Tensor:
     """Reduce partial placements and preserve any remaining shard dimensions."""
-    if has_dtensor and isinstance(tensor, DTensor) and any(p.is_partial() for p in tensor.placements):
-        placements = [Replicate() if p.is_partial() else p for p in tensor.placements]
-        return tensor.redistribute(placements=placements)
-    return tensor
+    if not has_dtensor or not isinstance(tensor, DTensor) or not any(p.is_partial() for p in tensor.placements):
+        return tensor
+
+    placements = [Replicate() if p.is_partial() else p for p in tensor.placements]
+    return tensor.redistribute(placements=placements)
 
 
 def shard_like(tensor: torch.Tensor, param: torch.Tensor) -> torch.Tensor:
     """Distribute a full tensor using the parameter's mesh and placements."""
-    if has_dtensor and isinstance(param, DTensor):
-        if not isinstance(tensor, DTensor):
-            tensor = DTensor.from_local(tensor, device_mesh=param.device_mesh)
-        if tensor.placements != param.placements:
-            return tensor.redistribute(placements=param.placements)
-    return tensor
+    if not has_dtensor or not isinstance(param, DTensor):
+        return tensor
+
+    if not isinstance(tensor, DTensor):
+        tensor = DTensor.from_local(tensor, device_mesh=param.device_mesh)
+    if tensor.placements == param.placements:
+        return tensor
+
+    return tensor.redistribute(placements=param.placements)
 
 
 def shared_random(tensor: torch.Tensor) -> torch.Tensor:
     """Use the same optimizer randomness across data-parallel ranks."""
-    if dist.is_initialized():
-        dist.broadcast(tensor, src=0)
+    if not dist.is_initialized():
+        return tensor
+
+    dist.broadcast(tensor, src=0)
     return tensor
 
 

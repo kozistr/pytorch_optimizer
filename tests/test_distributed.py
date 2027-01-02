@@ -124,7 +124,8 @@ def _check_sharded_parameters(rank, mesh):
 
     for name in ('adahessian', 'sophiah'):
         param = make_parameter((3, 2), grad=None)
-        optimizer = build_optimizer(name, [param], update_period=2, hessian_distribution='rademacher')
+        inactive = make_parameter((3, 2), grad=None)
+        optimizer = build_optimizer(name, [param, inactive], update_period=2, hessian_distribution='rademacher')
         for _ in range(2):
             expected_grad = 2 * param.detach() - 1
             loss = (param - rank).square().sum()
@@ -132,6 +133,8 @@ def _check_sharded_parameters(rank, mesh):
             optimizer.step()
             torch.testing.assert_close(param.grad, expected_grad)
             torch.testing.assert_close(optimizer.state[param]['hessian'], torch.full_like(param, 2.0))
+        assert inactive.grad is None
+        torch.testing.assert_close(inactive, torch.zeros_like(inactive))
 
         sharded = shard(param)
         sharded.grad = torch.ones_like(sharded)

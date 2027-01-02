@@ -129,18 +129,6 @@ class CAME(BaseOptimizer):
         """Compute the root mean square of a tensor."""
         return reduced(x.norm(2)) / math.sqrt(x.numel())
 
-    @staticmethod
-    def approximate_sq_grad(
-        exp_avg_sq_row: torch.Tensor,
-        exp_avg_sq_col: torch.Tensor,
-        output: torch.Tensor,
-    ):
-        """Write a factored inverse root second moment approximation to `output`."""
-        r_factor: torch.Tensor = (exp_avg_sq_row / exp_avg_sq_row.mean(dim=-1, keepdim=True)).rsqrt_().unsqueeze(-1)
-        c_factor: torch.Tensor = exp_avg_sq_col.unsqueeze(-2).rsqrt()
-
-        BaseOptimizer._write_factored_update(r_factor, c_factor, output)
-
     def _step_foreach(
         self,
         group: ParamGroup,
