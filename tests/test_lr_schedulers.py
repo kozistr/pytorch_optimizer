@@ -69,6 +69,15 @@ def test_cosine_annealing_warmup_restarts(cycle_mult, gamma, expected_lrs, sched
         assert round(lr_scheduler.get_lr()[0], 6) == pytest.approx(expected_lr, abs=1e-7)
 
 
+def test_cosine_annealing_warmup_restarts_without_warmup(scheduler_optimizer):
+    lr_scheduler = CosineAnnealingWarmupRestarts(
+        scheduler_optimizer, first_cycle_steps=4, max_lr=1.0, min_lr=0.0, gamma=0.5
+    )
+
+    assert [group['lr'] for group in scheduler_optimizer.param_groups] == [1.0]
+    assert_lr_sequence(lr_scheduler, [0.853553, 0.5, 0.146447, 0.5], decimals=6)
+
+
 @pytest.mark.parametrize(
     ('cycle_mult', 'warmup_steps', 'last_epoch'),
     [(1.0, 2, 0), (1.0, 2, 3), (1.0, 2, 9), (1.0, 2, 29), (2.0, 2, 29), (0.5, 2, 29), (2.0, 0, 29)],
@@ -221,6 +230,9 @@ def test_rex_lr_scheduler(scheduler_optimizer):
     ]
 
     lr_scheduler = REXScheduler(scheduler_optimizer, total_steps=5, max_lr=1.0, min_lr=0.0)
+
+    assert lr_scheduler.get_last_lr() == [1.0]
+    assert [group['lr'] for group in scheduler_optimizer.param_groups] == [1.0]
 
     assert_lr_sequence(lr_scheduler, lrs, decimals=6)
 
