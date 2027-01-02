@@ -33,15 +33,6 @@ class REXScheduler(LRScheduler):
 
         super().__init__(optimizer)
 
-        self.init_lr()
-
-    def init_lr(self) -> None:
-        self.base_lrs = []
-        for param_group in self.optimizer.param_groups:
-            param_group['lr'] = self.min_lr
-            self.base_lrs.append(self.min_lr)
-        self._last_lr = [group['lr'] for group in self.optimizer.param_groups]
-
     def get_lr(self) -> float:
         return self.last_lr[0]
 
