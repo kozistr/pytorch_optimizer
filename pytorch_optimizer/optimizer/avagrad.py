@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import nonempty_shards, reduced
 from pytorch_optimizer.optimizer.utils.foreach import foreach_addcdiv_, group_tensors_by_device_and_dtype
 
 
@@ -111,7 +112,7 @@ class AvaGrad(BaseOptimizer):
         torch._foreach_addcmul_(exp_avg_sqs, grads, grads, value=1.0 - beta2)
         torch._foreach_div_(roots, bias_correction2_sq)
         torch._foreach_add_(roots, group['eps'])
-        return torch.stack([root.norm(-2).pow(-2) for root in roots]).sum()
+        return torch.stack([reduced(nonempty_shards(root).norm(-2)).pow(-2) for root in roots]).sum()
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -188,7 +189,7 @@ class AvaGrad(BaseOptimizer):
                 exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
 
                 param_wise_lr = sqrt_exp_avg_sq.div_(bias_correction2_sq).add_(group['eps'])
-                squared_norm += param_wise_lr.norm(-2) ** -2
+                squared_norm += reduced(nonempty_shards(param_wise_lr).norm(-2)) ** -2
                 num_params += param_wise_lr.numel()
 
             group['gamma'] = 0.0 if num_params == 0.0 else 1.0 / math.sqrt(squared_norm / num_params)

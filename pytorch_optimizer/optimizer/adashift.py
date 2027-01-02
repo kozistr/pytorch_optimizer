@@ -6,6 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import nonempty_shards, reduced
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 
 
@@ -97,8 +98,8 @@ class AdaShift(BaseOptimizer):
         if not offsets:
             return
 
-        reduced = [self.reduce_func(offset.square()) for offset in offsets]
-        torch._foreach_lerp_(state['exp_avg_sq'], reduced, weight=1.0 - beta2)
+        values = [reduced(self.reduce_func(nonempty_shards(offset).square())) for offset in offsets]
+        torch._foreach_lerp_(state['exp_avg_sq'], values, weight=1.0 - beta2)
         de_noms = torch._foreach_div(state['exp_avg_sq'], bias_correction)
         torch._foreach_sqrt_(de_noms)
         torch._foreach_add_(de_noms, group['eps'])
@@ -171,7 +172,7 @@ class AdaShift(BaseOptimizer):
 
                 exp_avg.sub_(offset_grad, alpha=first_grad_weight).mul_(beta1).add_(grad, alpha=last_grad_weight)
 
-                reduced_grad_sq = self.reduce_func(offset_grad.square())
+                reduced_grad_sq = reduced(self.reduce_func(nonempty_shards(offset_grad).square()))
 
                 exp_avg_sq = state['exp_avg_sq']
                 exp_avg_sq.lerp_(reduced_grad_sq, weight=1.0 - beta2)

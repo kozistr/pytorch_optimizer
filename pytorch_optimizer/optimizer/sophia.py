@@ -147,6 +147,9 @@ class SophiaH(BaseOptimizer):
                 distribution=self.distribution,
             )
 
+        if hessian is None:
+            self.sync_hessian_gradients()
+
         for group in self.param_groups:
             group['step'] += 1
 

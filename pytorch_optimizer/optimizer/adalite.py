@@ -4,6 +4,7 @@ from torch.nn.functional import softmax
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced, shard_like
 
 
 class Adalite(BaseOptimizer):
@@ -139,8 +140,8 @@ class Adalite(BaseOptimizer):
                     v = state['v_avg']
                 else:
                     r, c = state['v_avg_0'][:, None], state['v_avg_1'][None, :]
-                    v = (r * c) / r.sum().clamp(min=group['eps2'])
-                    m = state['m_avg_c'] @ state['m_avg_u'] @ state['m_avg_r']
+                    v = (r * reduced(c)) / reduced(r.sum()).clamp(min=group['eps2'])
+                    m = state['m_avg_c'] @ reduced(state['m_avg_u']) @ reduced(state['m_avg_r'])
 
                 m.lerp_(grad, 1.0 - beta1)
                 v.lerp_((grad - m).square(), 1.0 - beta2)
@@ -148,7 +149,7 @@ class Adalite(BaseOptimizer):
                 v_avg = v / (1.0 - beta2 ** group['step'])
 
                 if len(grad.shape) == 2:
-                    row_mean, column_mean = v.mean(dim=1), v.mean(dim=0)
+                    row_mean, column_mean = v.mean(dim=1), reduced(v.mean(dim=0))
                     imp_c = softmax(row_mean, dim=0)[:, None]
                     imp_r = softmax(column_mean, dim=0)[None, :]
                     m.lerp_(grad, 1.0 - imp_c * imp_r)
@@ -160,15 +161,16 @@ class Adalite(BaseOptimizer):
                     state['v_avg'] = v
                 else:
                     state['v_avg_0'] = v.sum(dim=1)
-                    state['v_avg_1'] = v.sum(dim=0) / v.sum().clamp(min=group['eps2'])
+                    state['v_avg_1'] = reduced(v.sum(dim=0)) / reduced(v.sum()).clamp(min=group['eps2'])
 
                     imp_c = softmax(row_mean / group['tau'], dim=-1)[:, None]
                     imp_r = softmax(column_mean / group['tau'], dim=-1)[None, :]
 
                     c = ((m * imp_r).sum(dim=1))[:, None]
-                    r = ((m * imp_c).sum(dim=0))[None, :]
+                    r = reduced((m * imp_c).sum(dim=0))[None, :]
 
-                    s = (c.T @ m @ r.T) / (c.square().sum() * r.square().sum()).clamp(min=group['eps2'])
+                    scale = reduced(c.square().sum()) * r.square().sum()
+                    s = reduced(c.T @ m @ r.T) / scale.clamp(min=group['eps2'])
 
                     state['m_avg_c'] = c
                     state['m_avg_r'] = r
@@ -183,6 +185,6 @@ class Adalite(BaseOptimizer):
                         p, None, group['lr'], group['weight_decay'], True, group['fixed_decay']
                     )
 
-                p.add_(u, alpha=-group['lr'])
+                p.add_(shard_like(u, p), alpha=-group['lr'])
 
         return loss

@@ -159,6 +159,9 @@ class AdaHessian(BaseOptimizer):
                 state = self.state[p]
                 state['exp_hessian_diag_sq'].addcmul_(state['hessian'], state['hessian'], value=1.0 - beta2)
 
+        if hessian is None:
+            self.sync_hessian_gradients()
+
         for group in self.param_groups:
             group['step'] += 1
 

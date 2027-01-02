@@ -3,7 +3,9 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import nonempty_shards, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 @torch.no_grad()
@@ -24,7 +26,7 @@ def reduce_max_except_dim(x: torch.Tensor, dim: int) -> torch.Tensor:
 
     dims = tuple(d for d in range(rank) if d != dim)
 
-    return x.amax(dim=dims, keepdim=True) if dims else x
+    return nonempty_shards(x).amax(dim=dims, keepdim=True) if dims else x
 
 
 class SM3(BaseOptimizer):
@@ -93,6 +95,9 @@ class SM3(BaseOptimizer):
                     state['accumulator_0'] = torch.zeros(shape[0], dtype=grad.dtype, device=grad.device)
                 elif rank == 0:
                     state['accumulator_0'] = torch.zeros_like(grad)
+                elif has_dtensor and isinstance(grad, DTensor):
+                    for i in range(rank):
+                        state[f'accumulator_{i}'] = torch.zeros_like(reduce_max_except_dim(grad, i))
                 else:
                     for i in range(rank):
                         state[f'accumulator_{i}'] = torch.zeros(
@@ -124,14 +129,14 @@ class SM3(BaseOptimizer):
 
         for i in range(rank):
             acc = state[f'accumulator_{i}']
-            nu_max = reduce_max_except_dim(update, i)
+            nu_max = shard_like(reduced(reduce_max_except_dim(update, i)), acc)
 
             if beta > 0.0:
                 torch.max(acc, nu_max, out=acc)
             else:
                 acc.copy_(nu_max)
 
-        update.add_(group['eps']).rsqrt_().mul_(grad)
+        update = shard_like(update.add_(group['eps']).rsqrt_().mul_(grad), grad)
 
         if momentum > 0.0:
             m = state['momentum_buffer']

@@ -6,6 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.type import Betas, Closure, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.muon.base import MuonBase, get_adjusted_lr
+from pytorch_optimizer.optimizer.utils.distributed import reduced
 from pytorch_optimizer.optimizer.utils.matrix import (
     NewtonSchulzWeights,
     get_newton_schulz_weights,
@@ -153,7 +154,7 @@ class AdaGO(MuonBase):
             if len(state) == 0:
                 if group['use_muon']:
                     state['momentum_buffer'] = torch.zeros_like(p)
-                    state['v'] = torch.tensor(group['v'], dtype=p.dtype, device=p.device)
+                    state['v'] = p.new_full((), group['v'])
                 else:
                     state['exp_avg'] = torch.zeros_like(p)
                     state['exp_avg_sq'] = torch.zeros_like(p)
@@ -170,7 +171,7 @@ class AdaGO(MuonBase):
 
         torch._foreach_lerp_(buffers, grads, weight=1.0 - group['momentum'])
 
-        grad_norms = torch._foreach_norm(grads, ord=2)
+        grad_norms = [reduced(norm) for norm in torch._foreach_norm(grads, ord=2)]
         squared_norms = torch._foreach_mul(grad_norms, grad_norms)
         torch._foreach_clamp_max_(squared_norms, group['gamma'] ** 2)
         torch._foreach_add_(variances, squared_norms)
@@ -186,7 +187,7 @@ class AdaGO(MuonBase):
                 self.apply_cautious(update, grad)
 
         # Nesterov modifies gradients before the adaptive step size is computed.
-        step_sizes = torch._foreach_norm(grads, ord=2) if group['nesterov'] else grad_norms
+        step_sizes = [reduced(norm) for norm in torch._foreach_norm(grads, ord=2)] if group['nesterov'] else grad_norms
         torch._foreach_clamp_max_(step_sizes, group['gamma'])
 
         lr = get_adjusted_lr(group['lr'], params[0].shape, use_adjusted_lr=group['use_adjusted_lr'])
@@ -234,7 +235,7 @@ class AdaGO(MuonBase):
                     buf, v = state['momentum_buffer'], state['v']
                     buf.lerp_(grad, weight=1.0 - group['momentum'])
 
-                    grad_norm = grad.norm(p=2.0)
+                    grad_norm = reduced(grad.norm(p=2.0))
                     v.add_(grad_norm.square().clamp_max_(group['gamma'] ** 2))
 
                     update = grad.lerp_(buf, weight=group['momentum']) if group['nesterov'] else buf
@@ -250,7 +251,7 @@ class AdaGO(MuonBase):
 
                     lr = get_adjusted_lr(group['lr'], p.size(), use_adjusted_lr=group['use_adjusted_lr'])
 
-                    step_size = (lr * grad.norm(2).clamp_max_(group['gamma']) / v).clamp_min_(group['eps'])
+                    step_size = (lr * reduced(grad.norm(2)).clamp_max_(group['gamma']) / v).clamp_min_(group['eps'])
                     p.addcmul_(update.reshape(p.shape).to(p.dtype), step_size, value=-1.0)
                 else:
                     exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']

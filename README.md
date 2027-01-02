@@ -101,7 +101,8 @@ Use `compile=False` (the default) for eager execution.
 See the [compilation guide](https://pytorch-optimizers.readthedocs.io/en/latest/getting-started/#compile-optimizer-steps)
 for optimizer support, execution settings, and graph diagnostics.
 
-Muon, MuonClip, and AdaMuon also support [FSDP2 training](docs/getting-started.md#train-muon-with-fsdp2) across GPUs and nodes.
+See [distributed training with FSDP2 and DDP](docs/getting-started.md#distributed-training-with-fsdp2-and-ddp)
+for setup and optimizer-specific usage.
 
 ## Discover Available Components
 

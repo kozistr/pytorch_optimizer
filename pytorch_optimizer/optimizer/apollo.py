@@ -7,7 +7,8 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.distributed import nonempty_shards, reduced
+from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_copy_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.galore import GaLoreProjector, update_unprojected_foreach
 
 SCALE_TYPE = Literal['channel', 'tensor']
@@ -116,10 +117,13 @@ class ApolloDQN(BaseOptimizer):
             torch._foreach_add_(grads, params, alpha=weight_decay)
 
         delta_grads = torch._foreach_sub(grads, averages)
-        rebounds = torch._foreach_norm(delta_grads, ord=float('inf')) if group['rebound'] == 'belief' else None
+        rebounds = None
+        if group['rebound'] == 'belief':
+            norms = torch._foreach_norm([nonempty_shards(g) for g in delta_grads], ord=float('inf'))
+            rebounds = [reduced(norm) for norm in norms]
         foreach_add_(averages, delta_grads, alpha=alpha)
 
-        de_noms = torch._foreach_norm(updates, ord=4)
+        de_noms = [reduced(norm) for norm in torch._foreach_norm(updates, ord=4)]
         torch._foreach_add_(de_noms, eps)
         torch._foreach_div_(updates, de_noms)
         squares = torch._foreach_mul(updates, updates)
@@ -139,7 +143,7 @@ class ApolloDQN(BaseOptimizer):
         else:
             torch._foreach_clamp_min_(de_noms, 1e-2)
 
-        torch._foreach_copy_(updates, torch._foreach_div(averages, de_noms))
+        foreach_copy_(updates, torch._foreach_div(averages, de_noms))
 
         if weight_decay > 0.0 and group['weight_decay_type'] != 'l2':
             if group['weight_decay_type'] == 'stable':
@@ -203,11 +207,11 @@ class ApolloDQN(BaseOptimizer):
                     grad.add_(p, alpha=weight_decay)
 
                 delta_grad = grad - exp_avg_grad
-                rebound = delta_grad.norm(p=np.inf) if group['rebound'] == 'belief' else 1e-2
+                rebound = reduced(nonempty_shards(delta_grad).norm(p=np.inf)) if group['rebound'] == 'belief' else 1e-2
 
                 exp_avg_grad.add_(delta_grad, alpha=alpha)
 
-                de_nom = d_p.norm(p=4).add_(eps)
+                de_nom = reduced(d_p.norm(p=4)).add_(eps)
                 d_p.div_(de_nom)
 
                 v_sq = d_p.mul(d_p)

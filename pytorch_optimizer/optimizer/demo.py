@@ -1,5 +1,4 @@
 import math
-from importlib.util import find_spec
 
 import torch
 from torch.distributed import ProcessGroup, all_gather, get_world_size
@@ -7,12 +6,8 @@ from torch.distributed import ProcessGroup, all_gather, get_world_size
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Loss, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
-
-HAS_EINOPS: bool = find_spec('einops') is not None
-
-if HAS_EINOPS:  # pragma: ignore
-    from einops import rearrange
 
 
 class TransformDCT:
@@ -20,9 +15,6 @@ class TransformDCT:
 
     @torch.no_grad()
     def __init__(self, param_groups, target_chunk, norm: str = 'ortho'):
-        if not HAS_EINOPS:
-            raise ImportError('You need to install `einops` to use `TransformDCT`')
-
         self.target_chunk = target_chunk
 
         self.shape_dict = {}
@@ -65,10 +57,10 @@ class TransformDCT:
             n2 = self.shape_dict[x.shape[1]]
             n2w = self.f_dict[(n2, x.device, x.dtype)]
 
-            x = rearrange(x, '(y h) (x w) -> y h x w', h=n1, w=n2)
+            x = x.reshape(x.size(0) // n1, n1, x.size(1) // n2, n2)
             return self.einsum_2d(x, n1w, n2w)
 
-        x = rearrange(x, '(x w) -> x w', w=n1)
+        x = x.reshape(-1, n1)
         return self.einsum_2d(x, n1w)
 
     @torch.no_grad()
@@ -80,22 +72,17 @@ class TransformDCT:
             n2w = self.b_dict[(n2, x.device, x.dtype)]
 
             x = self.einsum_2d_t(x, n1w, n2w)
-            return rearrange(x, 'y h x w -> (y h) (x w)')
+            return x.reshape(x.size(0) * n1, x.size(2) * n2)
 
         n1 = x.shape[1]
         n1w = self.b_dict[(n1, x.device, x.dtype)]
 
         x = self.einsum_2d_t(x, n1w)
-        return rearrange(x, 'x w -> (x w)')
+        return x.flatten()
 
 
 class CompressDCT:
     """Compress DCT coefficients by retaining the largest magnitudes."""
-
-    @torch.no_grad()
-    def __init__(self):
-        if not HAS_EINOPS:
-            raise ImportError('You need to install `einops` to use `CompressDCT`')
 
     @staticmethod
     def clamp_top_k(x: torch.Tensor, top_k: int) -> int:
@@ -109,7 +96,7 @@ class CompressDCT:
     def compress(self, x: torch.Tensor, top_k: int):
         x_shape = x.shape
         if len(x.shape) > 2:
-            x = rearrange(x, 'y x h w -> y x (h w)')
+            x = x.flatten(2)
 
         idx = torch.topk(x.abs(), k=self.clamp_top_k(x, top_k), dim=-1, largest=True, sorted=False).indices
         val = torch.gather(x, dim=-1, index=idx)
@@ -121,14 +108,9 @@ class CompressDCT:
         x = torch.zeros(shape, device=p.device, dtype=p.dtype)
 
         if len(shape) > 2:
-            x = rearrange(x, 'y x h w -> y x (h w)')
+            x = x.flatten(2)
 
-        x.scatter_reduce_(dim=-1, index=idx, src=val, reduce='mean', include_self=False).reshape(shape)
-
-        if len(x.shape) > 2:
-            x = rearrange(x, 'y x (h w) -> y x h w', h=shape[2])
-
-        return x
+        return x.scatter_reduce_(dim=-1, index=idx, src=val, reduce='mean', include_self=False).reshape(shape)
 
     @torch.no_grad()
     def batch_decompress(self, p, idx, val, shape) -> torch.Tensor:
@@ -456,11 +438,12 @@ class DeMo(torch.optim.SGD, BaseOptimizer):  # pragma: no cover
                 state['delta'].add_(grad, alpha=lr)
 
                 sparse_idx, sparse_val, x_shape = self.compress.compress(
-                    self.transform.encode(state['delta']), self.compression_top_k
+                    self.transform.encode(full_tensor(state['delta'])), self.compression_top_k
                 )
 
                 transmit_grad = self.transform.decode(self.compress.decompress(p, sparse_idx, sparse_val, x_shape))
 
+                transmit_grad = shard_like(transmit_grad, p)
                 state['delta'].sub_(transmit_grad)
 
                 world_size = get_world_size() if self.process_group is None else self.process_group.size()
@@ -500,7 +483,7 @@ class DeMo(torch.optim.SGD, BaseOptimizer):  # pragma: no cover
                 new_grad = self.transform.decode(
                     self.compress.batch_decompress(p, sparse_indices, sparse_values, shapes[original_index])
                 )
-                p.grad.copy_(new_grad).sign_()
+                p.grad.copy_(shard_like(new_grad, p)).sign_()
 
         decays = [group['weight_decay'] for group in self.param_groups]
 

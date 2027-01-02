@@ -8,7 +8,9 @@ from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 def channel_view(x: torch.Tensor) -> torch.Tensor:
@@ -36,9 +38,14 @@ def cosine_similarity_by_view(
         view_func: Function defining the view (e.g., per channel or per layer).
 
     """
+    if view_func is layer_view and has_dtensor and isinstance(x, DTensor):
+        x = x / reduced(x.norm()).clamp_min(eps)
+        y = y / reduced(y.norm()).clamp_min(eps)
+        return reduced((x * y).sum()).abs_().reshape(1)
+
     x = view_func(x)
     y = view_func(y)
-    return cosine_similarity(x, y, dim=1, eps=eps).abs_()
+    return full_tensor(cosine_similarity(x, y, dim=1, eps=eps)).abs_()
 
 
 def projection(
@@ -55,9 +62,14 @@ def projection(
     for view_func in (channel_view, layer_view):
         cosine_sim = cosine_similarity_by_view(grad, p, eps, view_func)
 
-        if cosine_sim.max() < delta / math.sqrt(view_func(p).size()[1]):
-            p_n = p / view_func(p).norm(dim=1).view(expand_size).add_(eps)
-            radial = view_func(p_n * perturb).sum(dim=1).view(expand_size)
+        size = p.numel() if view_func is layer_view else channel_view(p).size(1)
+        if cosine_sim.max() < delta / math.sqrt(size):
+            if view_func is layer_view:
+                p_n = p / reduced(p.norm()).add_(eps)
+                radial = reduced((p_n * perturb).sum())
+            else:
+                p_n = p / reduced(channel_view(p).norm(dim=1)).view(expand_size).add_(eps)
+                radial = reduced(channel_view(p_n * perturb).sum(dim=1)).view(expand_size)
             perturb.sub_(p_n.mul_(radial))
             wd = wd_ratio
             return perturb, wd
@@ -87,13 +99,13 @@ def projection_foreach(
             )
 
             norm = torch.where(
-                channel, channel_view(p).norm(dim=1).view(shape), p.norm().reshape([1] * p.dim())
+                channel, channel_view(p).norm(dim=1).view(shape), reduced(p.norm()).reshape([1] * p.dim())
             ).add_(group['eps'])
             p_n = p / norm
             radial = torch.where(
                 channel,
                 channel_view(p_n * update).sum(dim=1).view(shape),
-                (p_n * update).sum(),
+                reduced((p_n * update).sum()),
             )
 
             update.sub_(torch.where(channel | layer, p_n * radial, 0.0))

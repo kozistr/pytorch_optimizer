@@ -2,6 +2,8 @@ from collections import defaultdict
 
 import torch
 
+from pytorch_optimizer.optimizer.utils.distributed import local_tensor
+
 
 def centralize_gradient(grad: torch.Tensor | list[torch.Tensor], gc_conv_only: bool = False) -> None:
     """Subtract the mean of each gradient channel in place.
@@ -15,6 +17,7 @@ def centralize_gradient(grad: torch.Tensor | list[torch.Tensor], gc_conv_only: b
     if isinstance(grad, torch.Tensor):
         size: int = grad.dim()
         if (gc_conv_only and size > 3) or (not gc_conv_only and size > 1):
+            grad = local_tensor(grad)
             grad.add_(-grad.mean(dim=tuple(range(1, size)), keepdim=True))
 
         return
@@ -26,7 +29,7 @@ def centralize_gradient(grad: torch.Tensor | list[torch.Tensor], gc_conv_only: b
             continue
 
         key = (gradient.device, gradient.dtype, gradient.shape)
-        groups[key].append(gradient)
+        groups[key].append(local_tensor(gradient))
 
     for tensors in groups.values():
         if len(tensors) == 1:

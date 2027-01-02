@@ -13,6 +13,7 @@ from pytorch_optimizer.base.exception import NoClosureError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, OptimizerType, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like, shared_random
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 from pytorch_optimizer.optimizer.utils.model import disable_running_stats, enable_running_stats
@@ -793,6 +794,10 @@ class BSAM(BaseOptimizer):
 
         foreach_add_(params, torch._foreach_div(state['momentum'], state['s']), alpha=-group['lr'])
 
+    def _noise(self, value: torch.Tensor) -> torch.Tensor:
+        std = 1 / (self.num_data * full_tensor(value))
+        return shard_like(shared_random(torch.normal(0.0, std)), value)
+
     @torch.no_grad()
     def first_step(self):
         for group in self.param_groups:
@@ -801,7 +806,7 @@ class BSAM(BaseOptimizer):
 
             if self._can_use_foreach(group):
                 params, _, state = self.collect_trainable_params(group, self.state, ['s'])
-                noises = [torch.normal(0.0, 1 / (self.num_data * value)) for value in state['s']]
+                noises = [self._noise(value) for value in state['s']]
                 for batch in group_tensors_by_device_and_dtype(params, noises):
                     torch._foreach_add_(batch['params'], batch['grads'])
 
@@ -813,7 +818,7 @@ class BSAM(BaseOptimizer):
 
                 state = self.state[p]
 
-                noise = torch.normal(0.0, 1 / (self.num_data * state['s']))
+                noise = self._noise(state['s'])
 
                 p.add_(noise)
 

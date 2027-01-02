@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_copy_,
@@ -413,12 +414,12 @@ class ASGD(BaseOptimizer):
             params = [p for p in group['params'] if p.grad is not None]
             grads = [p.grad for p in params]
             for batch in group_tensors_by_device_and_dtype(params, grads):
-                squares = [norm.square().float() for norm in torch._foreach_norm(batch['params'])]
-                p_norm.add_(torch.stack(squares).sum())
+                squares = full_tensor(torch.stack(torch._foreach_norm(batch['params']))).square().float()
+                p_norm.add_(squares.sum())
         else:
             for p in group['params']:
                 if p.grad is not None:
-                    p_norm.add_(p.norm().pow(2))
+                    p_norm.add_(full_tensor(p.norm()).pow(2))
 
         p_norm.sqrt_()
         g_norm = get_global_gradient_norm([group], device).sqrt_()

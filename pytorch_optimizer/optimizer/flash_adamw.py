@@ -7,6 +7,7 @@ from torch import _inductor, nn
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, nonempty_shards, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_addcdiv_,
     group_tensors_by_device_and_dtype,
@@ -48,7 +49,7 @@ def quantize_state(
         scales = torch.empty((0,), dtype=torch.float16, device=tensor.device)
         return torch.empty_like(tensor, dtype=target_dtype), scales
 
-    values = tensor.detach().to(torch.float32).reshape(-1)
+    values = full_tensor(tensor.detach()).to(torch.float32).reshape(-1)
     if sqrt:
         values = values.clamp_min(0.0).sqrt()
 
@@ -66,7 +67,7 @@ def quantize_state(
     quant_min = -127.0 if signed else 0.0
     quantized = torch.round(normalized * quant_max).clamp_(quant_min, quant_max)
     quantized = quantized.reshape(-1)[:numel].reshape_as(tensor).to(target_dtype)
-    return quantized, scales.to(torch.float16)
+    return shard_like(quantized, tensor), scales.to(torch.float16)
 
 
 def dequantize_state(
@@ -82,7 +83,7 @@ def dequantize_state(
     if numel == 0:
         return torch.empty_like(quantized, dtype=torch.float32)
 
-    values = quantized.to(torch.float32).reshape(-1)
+    values = full_tensor(quantized).to(torch.float32).reshape(-1)
     pad = (-numel) % group_size
     if pad > 0:
         values = torch.cat((values, values.new_zeros(pad)))
@@ -94,7 +95,7 @@ def dequantize_state(
 
     restored = groups * scales.to(torch.float32).reshape(-1, 1)
     restored = restored.reshape(-1)[:numel].reshape_as(quantized)
-    return restored.pow(2) if sqrt else restored
+    return shard_like(restored.pow(2) if sqrt else restored, quantized)
 
 
 def _state_spec(name: str) -> tuple[bool, bool, bool]:
@@ -282,7 +283,8 @@ class FlashAdamW(BaseOptimizer):
 
         max_abs = self.param_absmax.get(id(p))
         if max_abs is None:
-            self.param_absmax[id(p)] = max_abs = float(p.detach().abs().max().item()) if p.numel() > 0 else 0.0
+            max_abs = float(nonempty_shards(p.detach()).abs().max().item()) if p.numel() > 0 else 0.0
+            self.param_absmax[id(p)] = max_abs
 
         if max_abs <= 0.0 or not math.isfinite(max_abs):
             return
@@ -351,7 +353,9 @@ class FlashAdamW(BaseOptimizer):
     def recompute_param_stats(self) -> None:
         for group in self.param_groups:
             for p in group['params']:
-                self.param_absmax[id(p)] = float(p.detach().abs().max().item()) if p.numel() > 0 else 0.0
+                self.param_absmax[id(p)] = (
+                    float(nonempty_shards(p.detach()).abs().max().item()) if p.numel() > 0 else 0.0
+                )
 
     def _step_foreach(
         self,

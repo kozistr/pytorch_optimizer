@@ -3,6 +3,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_addcmul_,
@@ -123,7 +124,7 @@ class FAdam(BaseOptimizer):
         eps_powers = []
         for grad, fim in zip(grads, fims):
             eps_dtype = torch.promote_types(fim.dtype, torch.float32)
-            rms_grad = grad.square().mean().sqrt_()
+            rms_grad = reduced(grad.square().mean()).sqrt_()
             scaled_eps = group['eps_2'] * rms_grad
             eps_powers.append(torch.where(
                 (rms_grad > 0) & (scaled_eps < group['eps']),
@@ -135,14 +136,14 @@ class FAdam(BaseOptimizer):
         bases = [base.to(fim.dtype) for base, fim in zip(bases, fims)]
 
         updates = torch._foreach_div(grads, bases)
-        divisors = [(update.square().mean().sqrt_() / group['clip']).clamp_min_(1) for update in updates]
+        divisors = [(reduced(update.square().mean()).sqrt_() / group['clip']).clamp_min_(1) for update in updates]
         torch._foreach_div_(updates, divisors)
         if any(update.dtype != momentum.dtype for update, momentum in zip(updates, momenta)):
             updates = [update.to(momentum.dtype) for update, momentum in zip(updates, momenta)]
         torch._foreach_lerp_(momenta, updates, weight=1.0 - group['betas'][0])
 
         updates = torch._foreach_div(params, bases)
-        divisors = [(update.square().mean().sqrt_() / group['clip']).clamp_min_(1) for update in updates]
+        divisors = [(reduced(update.square().mean()).sqrt_() / group['clip']).clamp_min_(1) for update in updates]
         torch._foreach_div_(updates, divisors)
         torch._foreach_mul_(updates, group['weight_decay'])
         torch._foreach_add_(updates, momenta)
@@ -183,7 +184,7 @@ class FAdam(BaseOptimizer):
 
                 fim.mul_(curr_beta2).addcmul_(grad, grad, value=1.0 - curr_beta2)
 
-                rms_grad = grad.pow(2).mean().sqrt_()
+                rms_grad = reduced(grad.pow(2).mean()).sqrt_()
                 scaled_eps = group['eps_2'] * rms_grad
                 eps_dtype = torch.promote_types(fim.dtype, torch.float32)
                 eps_power = torch.where(
@@ -195,7 +196,7 @@ class FAdam(BaseOptimizer):
                 fim_base = fim.pow(group['p']).to(eps_dtype).add_(eps_power).to(fim.dtype)
                 update = grad / fim_base
 
-                rms = update.pow(2).mean().sqrt_()
+                rms = reduced(update.pow(2).mean()).sqrt_()
                 divisor = (rms / group['clip']).clamp_min_(1)
                 update.div_(divisor)
 
@@ -203,7 +204,7 @@ class FAdam(BaseOptimizer):
 
                 torch.div(p, fim_base, out=update)
 
-                rms = torch.pow(update, 2).mean().sqrt_()
+                rms = reduced(torch.pow(update, 2).mean()).sqrt_()
                 divisor = (rms / group['clip']).clamp_min_(1)
                 update.div_(divisor)
 

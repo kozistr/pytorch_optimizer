@@ -11,6 +11,7 @@ from pytorch_optimizer.base.type import (
     ParamGroup,
     ParamsT,
 )
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 
 
@@ -219,6 +220,7 @@ class SPlus(BaseOptimizer):
                 m.lerp_(grad, weight=1.0 - beta1)
 
                 if len(p.shape) == 2:
+                    grad, m = full_tensor(grad), full_tensor(m)
                     sides, q_sides = state['sides'], state['q_sides']
 
                     m = q_sides[0].T @ m if q_sides[0] is not None else m
@@ -252,7 +254,7 @@ class SPlus(BaseOptimizer):
                 else:
                     update = torch.sign(m)
 
-                p.add_(update, alpha=-scaled_lr)
+                p.add_(shard_like(update, p), alpha=-scaled_lr)
 
                 ema.lerp_(p, weight=1.0 - group['ema_rate'])
 

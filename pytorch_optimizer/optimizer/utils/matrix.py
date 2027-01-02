@@ -6,12 +6,12 @@ DTensor = torch.Tensor
 has_dtensor: bool = False
 
 try:  # pragma: no cover
-    from torch.distributed.tensor import DTensor
+    from torch.distributed.tensor import DTensor, Replicate
 
     has_dtensor = True
 except ImportError:  # pragma: no cover
     try:
-        from torch.distributed._tensor import DTensor  # type: ignore[attr-defined]
+        from torch.distributed._tensor import DTensor, Replicate  # type: ignore[attr-defined]  # noqa: F401
 
         has_dtensor = True
     except ImportError:

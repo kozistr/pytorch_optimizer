@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_addcdiv_, group_tensors_by_device_and_dtype
 
 
@@ -133,8 +134,8 @@ class Aida(BaseOptimizer):
         proj_m = [moment.clone() for moment in exp_avgs]
         for _ in range(self.k):
             products = [(g * m).sum() for g, m in zip(proj_g, proj_m)]
-            scales_g = [product / g.square().sum().add_(self.xi) for product, g in zip(products, proj_g)]
-            scales_m = [product / m.square().sum().add_(self.xi) for product, m in zip(products, proj_m)]
+            scales_g = [product / reduced(g.square().sum()).add_(self.xi) for product, g in zip(products, proj_g)]
+            scales_m = [product / reduced(m.square().sum()).add_(self.xi) for product, m in zip(products, proj_m)]
             torch._foreach_mul_(proj_g, scales_g)
             torch._foreach_mul_(proj_m, scales_m)
 
@@ -228,8 +229,8 @@ class Aida(BaseOptimizer):
                 for _ in range(self.k):
                     proj_sum_gm = torch.sum(torch.mul(proj_g, proj_m))
 
-                    scalar_g = proj_sum_gm / (torch.sum(torch.pow(proj_g, 2)).add_(self.xi))
-                    scalar_m = proj_sum_gm / (torch.sum(torch.pow(proj_m, 2)).add_(self.xi))
+                    scalar_g = proj_sum_gm / (reduced(torch.sum(torch.pow(proj_g, 2))).add_(self.xi))
+                    scalar_m = proj_sum_gm / (reduced(torch.sum(torch.pow(proj_m, 2))).add_(self.xi))
 
                     proj_g.mul_(scalar_g)
                     proj_m.mul_(scalar_m)

@@ -6,6 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.type import Betas, Closure, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.muon.base import MuonBase, get_adjusted_lr
+from pytorch_optimizer.optimizer.utils.distributed import reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_
 from pytorch_optimizer.optimizer.utils.matrix import (
     NewtonSchulzWeights,
@@ -156,7 +157,7 @@ class NorMuon(MuonBase):
             if len(state) == 0:
                 if group['use_muon']:
                     state['momentum_buffer'] = torch.zeros_like(p)
-                    state['second_momentum_buffer'] = p.new_zeros(p.size(0), 1)
+                    state['second_momentum_buffer'] = torch.zeros_like(p.reshape(p.size(0), -1).mean(-1, keepdim=True))
                 else:
                     state['exp_avg'] = torch.zeros_like(p)
                     state['exp_avg_sq'] = torch.zeros_like(p)
@@ -171,7 +172,7 @@ class NorMuon(MuonBase):
     ) -> None:
         updates = self._momentum_updates(group, grads, state_dict['momentum_buffer'])
         updates = [update.to(grads[0].dtype) for update in updates]
-        original_norms = torch._foreach_norm(updates, ord=2)
+        original_norms = [reduced(norm) for norm in torch._foreach_norm(updates, ord=2)]
 
         second_moments = state_dict['second_momentum_buffer']
         row_means = [update.square().mean(dim=-1, keepdim=True) for update in updates]
@@ -179,9 +180,9 @@ class NorMuon(MuonBase):
 
         de_noms = torch._foreach_sqrt(second_moments)
         torch._foreach_add_(de_noms, group['eps'])
-        torch._foreach_div_(updates, de_noms)
+        updates = torch._foreach_div(updates, de_noms)
 
-        norms = torch._foreach_norm(updates, ord=2)
+        norms = [reduced(norm) for norm in torch._foreach_norm(updates, ord=2)]
         torch._foreach_add_(norms, group['eps'])
 
         if group['update_scale'] == 'preserve_norm':
@@ -192,7 +193,7 @@ class NorMuon(MuonBase):
             torch._foreach_mul_(updates, scales)
             lr = group['lr']
 
-        updates = [update.reshape(p.shape) for p, update in zip(params, updates)]
+        updates = [shard_like(update.reshape(p.shape), p) for p, update in zip(params, updates)]
         foreach_add_(params, updates, alpha=-lr)
 
     @torch.no_grad()
@@ -240,22 +241,22 @@ class NorMuon(MuonBase):
                         update, num_steps=group['ns_steps'], weights=group['ns_coeffs']
                     ).to(grad.dtype)
 
-                    original_norm = update.norm()
+                    original_norm = reduced(update.norm())
 
                     v_mean = update.square().mean(dim=-1, keepdim=True)
                     second_momentum = state['second_momentum_buffer']
                     second_momentum.lerp_(v_mean, weight=1.0 - group['beta2'])
 
-                    update.div_(second_momentum.sqrt().add_(group['eps']))
+                    update = update / second_momentum.sqrt().add_(group['eps'])
 
                     if group['update_scale'] == 'preserve_norm':
-                        update.mul_(original_norm / update.norm().add_(group['eps']))
+                        update.mul_(original_norm / reduced(update.norm()).add_(group['eps']))
                         lr = get_adjusted_lr(group['lr'], p.size(), use_adjusted_lr=group['use_adjusted_lr'])
                     else:
-                        update.mul_(0.2 * math.sqrt(update.numel()) / update.norm().add_(group['eps']))
+                        update.mul_(0.2 * math.sqrt(update.numel()) / reduced(update.norm()).add_(group['eps']))
                         lr = group['lr']
 
-                    p.add_(update.reshape(p.shape), alpha=-lr)
+                    p.add_(shard_like(update.reshape(p.shape), p), alpha=-lr)
                 else:
                     exp_avg, exp_avg_sq = state['exp_avg'], state['exp_avg_sq']
 

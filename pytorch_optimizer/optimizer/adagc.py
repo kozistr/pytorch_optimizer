@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_addcdiv_,
     group_tensors_by_device_and_dtype,
@@ -126,14 +127,16 @@ class AdaGC(BaseOptimizer):
             params, grads, group['lr'], group['weight_decay'], group['weight_decouple'], group['fixed_decay']
         )
 
-        norms = torch._foreach_clamp_min(torch._foreach_norm(grads), group['eps'])
+        norms = torch._foreach_clamp_min([reduced(norm) for norm in torch._foreach_norm(grads)], group['eps'])
         ratios = torch._foreach_clamp_min(state['gamma'], group['eps'])
         torch._foreach_mul_(ratios, group['lambda_rel'])
         torch._foreach_div_(ratios, norms)
         torch._foreach_clamp_max_(ratios, 1.0)
         clipped_grads = torch._foreach_mul(grads, ratios)
 
-        torch._foreach_lerp_(state['gamma'], torch._foreach_norm(clipped_grads), weight=1.0 - group['beta'])
+        torch._foreach_lerp_(
+            state['gamma'], [reduced(norm) for norm in torch._foreach_norm(clipped_grads)], weight=1.0 - group['beta']
+        )
 
         torch._foreach_lerp_(state['exp_avg'], clipped_grads, weight=1.0 - beta1)
         torch._foreach_mul_(state['exp_avg_sq'], beta2)
@@ -220,16 +223,17 @@ class AdaGC(BaseOptimizer):
 
                     g_hat = grad.mul(warmup_scale)
 
-                    g_hat_norm = g_hat.norm()
+                    g_hat_norm = reduced(g_hat.norm())
 
                     state['gamma'] = g_hat_norm if gamma is None else torch.minimum(gamma, g_hat_norm, out=gamma)
                 else:
                     h_t = (
-                        group['lambda_rel'] * gamma.clamp_min(group['eps']) / grad.norm().clamp_min(group['eps'])
+                        group['lambda_rel'] * gamma.clamp_min(group['eps'])
+                        / reduced(grad.norm()).clamp_min(group['eps'])
                     ).clamp_max_(1.0)
                     g_hat = grad.mul(h_t)
 
-                    gamma.lerp_(g_hat.norm(), weight=1.0 - group['beta'])
+                    gamma.lerp_(reduced(g_hat.norm()), weight=1.0 - group['beta'])
 
                 exp_avg.lerp_(g_hat, weight=1.0 - beta1)
                 exp_avg_sq.mul_(beta2).addcmul_(g_hat, g_hat, value=1.0 - beta2)

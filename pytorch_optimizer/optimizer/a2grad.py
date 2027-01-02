@@ -6,6 +6,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 VARIANTS = Literal['uni', 'inc', 'exp']
@@ -105,6 +106,7 @@ class A2Grad(BaseOptimizer):
             else torch._foreach_norm(deltas, ord=1)
         )
 
+        delta_sqs = full_tensor(delta_sqs)
         v_k = torch.cat(state_dict['v_k'])
         if self.variant in ('uni', 'inc'):
             if self.variant == 'inc':
@@ -172,7 +174,7 @@ class A2Grad(BaseOptimizer):
 
                 delta_k = grad.sub(avg_grad)
 
-                delta_k_sq = delta_k.square_().sum()
+                delta_k_sq = full_tensor(delta_k.square_().sum())
 
                 if self.variant in ('uni', 'inc'):
                     if self.variant == 'inc':

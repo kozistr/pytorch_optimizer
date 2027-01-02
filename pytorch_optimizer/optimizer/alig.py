@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoClosureError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import mean_loss
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 
@@ -90,7 +91,7 @@ class AliG(BaseOptimizer):
         global_grad_norm = get_global_gradient_norm(self.param_groups)
         global_grad_norm.add_(1e-6)
 
-        return loss / global_grad_norm.item()
+        return float(mean_loss(loss, self.param_groups)) / global_grad_norm.item()
 
     def _step_foreach(
         self,

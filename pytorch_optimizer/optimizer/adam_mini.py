@@ -7,6 +7,8 @@ from torch import nn
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 class AdamMini(BaseOptimizer):  # pragma: no cover
@@ -157,8 +159,9 @@ class AdamMini(BaseOptimizer):  # pragma: no cover
         bias_correction2_sq: float,
         eps: float,
     ) -> None:
+        grad = full_tensor(grad)
         if len(state) == 0:
-            state['m'] = torch.zeros_like(p, dtype=torch.float32).view(-1, parameter_per_head)
+            state['m'] = torch.zeros_like(grad, dtype=torch.float32).view(-1, parameter_per_head)
             state['head'] = state['m'].shape[0]
             state['v_mean'] = torch.zeros(state['head'], device=state['m'].device)
 
@@ -182,7 +185,7 @@ class AdamMini(BaseOptimizer):  # pragma: no cover
         else:
             update = update.view(-1)
 
-        p.add_(update, alpha=-lr)
+        p.add_(shard_like(update, p), alpha=-lr)
 
     @staticmethod
     def step_attn(
@@ -198,8 +201,9 @@ class AdamMini(BaseOptimizer):  # pragma: no cover
         bias_correction2_sq: float,
         eps: float,
     ) -> None:
+        grad = full_tensor(grad)
         if len(state) == 0:
-            state['m'] = torch.zeros_like(p, dtype=torch.float32).view(num_query_groups, q_per_kv + 2, -1)
+            state['m'] = torch.zeros_like(grad, dtype=torch.float32).view(num_query_groups, q_per_kv + 2, -1)
             state['v_mean'] = torch.zeros(num_query_groups, q_per_kv + 2, device=state['m'].device)
 
         m, v = state['m'], state['v_mean']
@@ -221,14 +225,14 @@ class AdamMini(BaseOptimizer):  # pragma: no cover
         else:
             update = update.view(-1)
 
-        p.add_(update, alpha=-lr)
+        p.add_(shard_like(update, p), alpha=-lr)
 
     def init_lefts(self, p, state) -> None:
         if len(state) == 0:
             dim = torch.tensor(p.numel(), device=p.device, dtype=torch.float32)
 
             reduced: bool = False
-            if self.model_sharding and self.world_size > 1:
+            if self.model_sharding and self.world_size > 1 and not (has_dtensor and isinstance(p, DTensor)):
                 tensor_list = [torch.zeros_like(dim) for _ in range(self.world_size)]
                 dist.all_gather(tensor_list, dim)
 
@@ -260,7 +264,7 @@ class AdamMini(BaseOptimizer):  # pragma: no cover
     ) -> None:
         self.init_lefts(p, state)
 
-        tmp_lr = torch.sum(grad * grad)
+        tmp_lr = full_tensor(torch.sum(grad * grad))
 
         if state['reduced']:
             dist.all_reduce(tmp_lr, op=dist.ReduceOp.SUM)
@@ -286,7 +290,7 @@ class AdamMini(BaseOptimizer):  # pragma: no cover
         states = [self.state[p] for p in params]
         moments = [state['m'] for state in states]
 
-        means = torch.stack([grad.square().sum() for grad in grads]) / torch.stack([
+        means = full_tensor(torch.stack([grad.square().sum() for grad in grads])) / torch.stack([
             state['dimension'] for state in states
         ])
         variances = torch.stack([state['v_mean'] for state in states])

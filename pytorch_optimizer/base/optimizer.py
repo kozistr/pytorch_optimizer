@@ -18,7 +18,9 @@ from pytorch_optimizer.base.type import (
     ParamsT,
     State,
 )
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced, shard_like, shared_random
 from pytorch_optimizer.optimizer.utils.foreach import compile_foreach_step, foreach_rsqrt, foreach_rsqrt_
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 class BaseOptimizer(ABC, Optimizer):
@@ -130,7 +132,7 @@ class BaseOptimizer(ABC, Optimizer):
                         f'the shape of parameter and hessian does not match. {p.size()} vs {hessian[i].size()}'
                     )
 
-                state[p]['hessian'] = hessian[i]
+                state[p]['hessian'] = shard_like(hessian[i], p)
                 i += 1
 
     @staticmethod
@@ -190,9 +192,24 @@ class BaseOptimizer(ABC, Optimizer):
             else:
                 zs = [torch.randn_like(p) for p in params]
 
+            zs = [shared_random(z) for z in zs]
             h_zs = torch.autograd.grad(grads, params, grad_outputs=zs, retain_graph=i < num_samples - 1)
             for h_z, z, p in zip(h_zs, zs, params):
                 state[p]['hessian'].addcmul_(h_z, z, value=alpha / num_samples)
+
+        if torch.distributed.is_initialized():
+            for p in params:
+                torch.distributed.all_reduce(state[p]['hessian'])
+                state[p]['hessian'].div_(torch.distributed.get_world_size())
+
+    def sync_hessian_gradients(self) -> None:
+        """Average rank-local gradients produced by autograd.grad before the optimizer update."""
+        if torch.distributed.is_initialized():
+            for group in self.param_groups:
+                for p in group['params']:
+                    if p.grad is not None and p.grad.requires_grad:
+                        torch.distributed.all_reduce(p.grad.detach())
+                        p.grad.div_(torch.distributed.get_world_size())
 
     @staticmethod
     def apply_weight_decay(
@@ -382,7 +399,7 @@ class BaseOptimizer(ABC, Optimizer):
         if r is None:
             r = 0.95
 
-        grad_norm = torch.linalg.norm(grad)
+        grad_norm = full_tensor(torch.linalg.norm(grad))
 
         exp_grad_norm.mul_(r).add_(grad_norm, alpha=1.0 - r)
 
@@ -395,10 +412,10 @@ class BaseOptimizer(ABC, Optimizer):
     def get_rms(x: Sequence[torch.Tensor] | torch.Tensor) -> Sequence[torch.Tensor] | torch.Tensor:
         """Compute the root mean square of a tensor or each tensor in a list."""
         if isinstance(x, torch.Tensor):
-            return x.norm(2).div_(math.sqrt(x.numel()))
+            return full_tensor(x.norm(2)).div_(math.sqrt(x.numel()))
 
         factors: list[float] = [math.sqrt(p.numel()) for p in x]
-        norms = torch._foreach_norm(x, ord=2)
+        norms = [reduced(norm) for norm in torch._foreach_norm(x, ord=2)]
         torch._foreach_div_(norms, factors)
 
         return norms
@@ -422,7 +439,7 @@ class BaseOptimizer(ABC, Optimizer):
                 (exp_avg_sq_row / exp_avg_sq_row.mean(dim=-1, keepdim=True)).rsqrt_().unsqueeze(-1)
             )
             c_factor: torch.Tensor = exp_avg_sq_col.unsqueeze(-2).rsqrt()
-            torch.mul(r_factor, c_factor, out=output)
+            BaseOptimizer._write_factored_update(r_factor, c_factor, output)
             return
 
         row_means = [r.mean(dim=-1, keepdim=True) for r in exp_avg_sq_row]
@@ -434,7 +451,15 @@ class BaseOptimizer(ABC, Optimizer):
         c_factors = [c_factor.unsqueeze(-2) for c_factor in foreach_rsqrt(exp_avg_sq_col)]
 
         for r_factor, c_factor, update in zip(r_factors, c_factors, output):
-            torch.mul(r_factor, c_factor, out=update)
+            BaseOptimizer._write_factored_update(r_factor, c_factor, update)
+
+    @staticmethod
+    def _write_factored_update(row: torch.Tensor, col: torch.Tensor, output: torch.Tensor) -> None:
+        if has_dtensor and isinstance(output, DTensor):
+            # A singleton dimension can turn a sharded factor into a replicated one.
+            output.copy_((row * col).redistribute(placements=output.placements))
+        else:
+            torch.mul(row, col, out=output)
 
     @staticmethod
     def apply_cautious(update: torch.Tensor, grad: torch.Tensor) -> None:
@@ -608,7 +633,8 @@ class BaseOptimizer(ABC, Optimizer):
         if grad.dtype in (torch.float16, torch.bfloat16):
             grad, exp_avg_sq = grad.float(), exp_avg_sq.float()
 
-        return grad.pow(2).div_(exp_avg_sq.clip(min=eps)).mean().sqrt_().clip_(min=1.0)
+        rms = grad.pow(2).div_(exp_avg_sq.clip(min=eps)).mean()
+        return full_tensor(rms).sqrt_().clip_(min=1.0)
 
     @staticmethod
     def validate_range(x: float, name: str, low: float, high: float, range_type: str = '[)') -> None:

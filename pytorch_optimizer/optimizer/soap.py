@@ -7,8 +7,9 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, DataFormat, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_
-from pytorch_optimizer.optimizer.utils.matrix import qr_basis
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor, qr_basis
 from pytorch_optimizer.optimizer.utils.precision import master_weight, store_master_weight
 from pytorch_optimizer.optimizer.utils.shape import merge_small_dims
 
@@ -136,6 +137,7 @@ class SOAP(BaseOptimizer):
                 state['exp_avg'] = torch.zeros_like(grad)
                 state['exp_avg_sq'] = torch.zeros_like(grad)
 
+                grad = full_tensor(grad)
                 self.init_pre_conditioner(
                     grad,
                     state,
@@ -357,7 +359,14 @@ class SOAP(BaseOptimizer):
         if len(params) == 1:
             p = params[0]
             state = self.state[p]
-            update = self._update(group, state, p.grad, step)
+            if has_dtensor and isinstance(p, DTensor):
+                working = {**state, **{key: full_tensor(state[key]) for key in ('exp_avg', 'exp_avg_sq')}}
+                update = shard_like(self._update(group, working, full_tensor(p.grad), step), p)
+                for key in ('exp_avg', 'exp_avg_sq'):
+                    state[key].copy_(shard_like(working[key], p))
+                state['Q'] = working['Q']
+            else:
+                update = self._update(group, state, p.grad, step)
             weight = master_weight(p, state, group)
             weight.add_(update, alpha=-step_size)
             self.apply_weight_decay(weight, p.grad, group['lr'], group['weight_decay'], True, False)
@@ -422,7 +431,7 @@ class SOAP(BaseOptimizer):
                     continue
 
                 self.maximize_gradient(p.grad, maximize=self.maximize)
-                if use_foreach and p.ndim == 2:
+                if use_foreach and p.ndim == 2 and not (has_dtensor and isinstance(p, DTensor)):
                     batches[p.device, p.dtype, p.shape].append(p)
                 else:
                     self._step_batch(group, [p], step, step_size)

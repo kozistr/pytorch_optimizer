@@ -6,7 +6,9 @@ from torch.distributed import all_reduce
 from torch.nn.utils import clip_grad_norm_
 
 from pytorch_optimizer.base.type import ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced
 from pytorch_optimizer.optimizer.utils.foreach import has_foreach_support
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 def normalize_gradient(x: torch.Tensor, use_channels: bool = False, epsilon: float = 1e-8) -> None:
@@ -60,8 +62,7 @@ def clip_grad_norm(
         return clip_grad_norm_(parameters, max_norm)
 
     norm_sq = get_global_gradient_norm([{'params': parameters}])
-    if sync:  # pragma: no cover
-        # also need to get the norms from all the other sharded works in FSDP
+    if sync and not any(has_dtensor and isinstance(p, DTensor) for p in parameters):
         all_reduce(norm_sq)
 
     grad_norm = norm_sq.sqrt_().squeeze_(0)
@@ -101,7 +102,7 @@ def unit_norm(x: torch.Tensor, norm: float = 2.0) -> torch.Tensor:
     else:
         dim = tuple(range(1, x_len))
 
-    return x.norm(p=norm, dim=dim, keepdim=keep_dim)
+    return reduced(x.norm(p=norm, dim=dim, keepdim=keep_dim))
 
 
 @torch.no_grad()
@@ -147,5 +148,5 @@ def get_global_gradient_norm(
         if has_foreach_support(grads) and grads[0].dtype not in (torch.float16, torch.bfloat16)
         else [(grad.float() if grad.dtype in (torch.float16, torch.bfloat16) else grad).norm() for grad in grads]
     )
-    squared_norms = torch.stack([norm.to(device) for norm in norms]).float().square_()
+    squared_norms = full_tensor(torch.stack([norm.to(device) for norm in norms])).float().square_()
     return squared_norms.sum().reshape(1)

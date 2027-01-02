@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, inner_product
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 
@@ -173,11 +174,10 @@ class SWATS(BaseOptimizer):
 
                 p.add_(perturb)
 
-                perturb_view = perturb.view(-1)
-                pg = perturb_view.dot(grad.view(-1))
+                pg = inner_product(perturb, grad)
 
                 if pg != 0:
-                    scaling = perturb_view.dot(perturb_view).div_(-pg)
+                    scaling = inner_product(perturb, perturb).div_(-pg)
 
                     exp_avg2 = state['exp_avg2']
                     exp_avg2.lerp_(scaling, weight=1.0 - beta2)
@@ -245,8 +245,9 @@ class SWATS(BaseOptimizer):
             torch._foreach_mul_(updates, -step_size)
             torch._foreach_add_(params, updates)
 
-            pg = torch.stack([product.sum() for product in torch._foreach_mul(updates, grads)])
-            squared_norms = torch.stack([product.sum() for product in torch._foreach_mul(updates, updates)])
+            pg = full_tensor(torch.stack([product.sum() for product in torch._foreach_mul(updates, grads)]))
+            squares = torch._foreach_mul(updates, updates)
+            squared_norms = full_tensor(torch.stack([product.sum() for product in squares]))
             valid = pg != 0
             scaling = squared_norms / torch.where(valid, -pg, 1.0)
 

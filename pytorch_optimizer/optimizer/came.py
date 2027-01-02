@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_rsqrt_,
@@ -106,14 +107,10 @@ class CAME(BaseOptimizer):
                 state['exp_avg'] = torch.zeros_like(p)
 
                 if factored:
-                    state['exp_avg_sq_row'] = torch.zeros(grad_shape[:-1], dtype=grad.dtype, device=grad.device)
-                    state['exp_avg_sq_col'] = torch.zeros(
-                        grad_shape[:-2] + grad_shape[-1:], dtype=grad.dtype, device=grad.device
-                    )
-                    state['exp_avg_res_row'] = torch.zeros(grad_shape[:-1], dtype=grad.dtype, device=grad.device)
-                    state['exp_avg_res_col'] = torch.zeros(
-                        grad_shape[:-2] + grad_shape[-1:], dtype=grad.dtype, device=grad.device
-                    )
+                    state['exp_avg_sq_row'] = grad.new_zeros(grad_shape[:-1])
+                    state['exp_avg_sq_col'] = torch.zeros_like(grad.mean(dim=-2))
+                    state['exp_avg_res_row'] = grad.new_zeros(grad_shape[:-1])
+                    state['exp_avg_res_col'] = torch.zeros_like(grad.mean(dim=-2))
                 else:
                     state['exp_avg_sq'] = torch.zeros_like(grad)
 
@@ -130,7 +127,7 @@ class CAME(BaseOptimizer):
     @staticmethod
     def get_rms(x: torch.Tensor) -> torch.Tensor:
         """Compute the root mean square of a tensor."""
-        return x.norm(2) / math.sqrt(x.numel())
+        return reduced(x.norm(2)) / math.sqrt(x.numel())
 
     @staticmethod
     def approximate_sq_grad(
@@ -142,7 +139,7 @@ class CAME(BaseOptimizer):
         r_factor: torch.Tensor = (exp_avg_sq_row / exp_avg_sq_row.mean(dim=-1, keepdim=True)).rsqrt_().unsqueeze(-1)
         c_factor: torch.Tensor = exp_avg_sq_col.unsqueeze(-2).rsqrt()
 
-        torch.mul(r_factor, c_factor, out=output)
+        BaseOptimizer._write_factored_update(r_factor, c_factor, output)
 
     def _step_foreach(
         self,
@@ -171,7 +168,7 @@ class CAME(BaseOptimizer):
             torch._foreach_add_(rows, [update.mean(dim=-1) for update in updates], alpha=1.0 - beta2)
 
             torch._foreach_mul_(cols, beta2)
-            torch._foreach_add_(cols, [update.mean(dim=-2) for update in updates], alpha=1.0 - beta2)
+            torch._foreach_add_(cols, [reduced(update.mean(dim=-2)) for update in updates], alpha=1.0 - beta2)
 
             for row, col, update in zip(rows, cols, updates):
                 self.approximate_sq_grad(row, col, update)
@@ -204,7 +201,7 @@ class CAME(BaseOptimizer):
             torch._foreach_add_(rows, [res.mean(dim=-1) for res in residuals], alpha=1.0 - beta3)
 
             torch._foreach_mul_(cols, beta3)
-            torch._foreach_add_(cols, [res.mean(dim=-2) for res in residuals], alpha=1.0 - beta3)
+            torch._foreach_add_(cols, [reduced(res.mean(dim=-2)) for res in residuals], alpha=1.0 - beta3)
 
             for row, col, update in zip(rows, cols, updates):
                 self.approximate_sq_grad(row, col, update)
@@ -239,7 +236,7 @@ class CAME(BaseOptimizer):
                     params, grads, state = self.collect_trainable_params(active, self.state, state_keys=keys)
 
                     for batch in group_tensors_by_device_and_dtype(params, grads, state):
-                        rms = torch._foreach_norm(batch['params'])
+                        rms = [reduced(norm) for norm in torch._foreach_norm(batch['params'])]
                         torch._foreach_div_(rms, [math.sqrt(param.numel()) for param in batch['params']])
 
                         for param, value in zip(batch['params'], rms):
@@ -283,7 +280,7 @@ class CAME(BaseOptimizer):
                     exp_avg_sq_row, exp_avg_sq_col = state['exp_avg_sq_row'], state['exp_avg_sq_col']
 
                     exp_avg_sq_row.mul_(beta2).add_(update.mean(dim=-1), alpha=1.0 - beta2)
-                    exp_avg_sq_col.mul_(beta2).add_(update.mean(dim=-2), alpha=1.0 - beta2)
+                    exp_avg_sq_col.mul_(beta2).add_(reduced(update.mean(dim=-2)), alpha=1.0 - beta2)
 
                     self.approximate_sq_grad(exp_avg_sq_row, exp_avg_sq_col, update)
                 else:
@@ -310,7 +307,7 @@ class CAME(BaseOptimizer):
                     exp_avg_res_row, exp_avg_res_col = state['exp_avg_res_row'], state['exp_avg_res_col']
 
                     exp_avg_res_row.mul_(beta3).add_(res.mean(dim=-1), alpha=1.0 - beta3)
-                    exp_avg_res_col.mul_(beta3).add_(res.mean(dim=-2), alpha=1.0 - beta3)
+                    exp_avg_res_col.mul_(beta3).add_(reduced(res.mean(dim=-2)), alpha=1.0 - beta3)
 
                     self.approximate_sq_grad(exp_avg_res_row, exp_avg_res_col, update)
                     update.mul_(exp_avg)

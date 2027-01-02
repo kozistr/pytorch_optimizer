@@ -7,6 +7,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import shard_like
 from pytorch_optimizer.optimizer.utils.matrix import zero_power_via_newton_schulz_5
 
 
@@ -495,7 +496,7 @@ class SCION(BaseOptimizer):
         if group['constraint']:
             torch._foreach_mul_(params, 1.0 - group['lr'])
 
-        torch._foreach_add_(params, updates, alpha=-group['lr'])
+        torch._foreach_add_(params, [shard_like(u, p) for u, p in zip(updates, params)], alpha=-group['lr'])
 
     def _step_per_param(self, group: ParamGroup, norm: Norm) -> None:
         for p in group['params']:
@@ -527,7 +528,7 @@ class SCION(BaseOptimizer):
             if group['constraint']:
                 p.mul_(1.0 - group['lr'])
 
-            p.add_(update, alpha=-group['lr'])
+            p.add_(shard_like(update, p), alpha=-group['lr'])
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -679,7 +680,7 @@ class SCIONLight(BaseOptimizer):
         if group['constraint']:
             torch._foreach_mul_(params, 1.0 - group['lr'])
 
-        torch._foreach_add_(params, updates, alpha=-group['lr'])
+        torch._foreach_add_(params, [shard_like(u, p) for u, p in zip(updates, params)], alpha=-group['lr'])
 
         if momentum != 1.0:
             torch._foreach_mul_(grads, 1.0 - momentum)
@@ -715,7 +716,7 @@ class SCIONLight(BaseOptimizer):
             if group['constraint']:
                 p.mul_(1.0 - group['lr'])
 
-            p.add_(update, alpha=-group['lr'])
+            p.add_(shard_like(update, p), alpha=-group['lr'])
 
             if momentum != 1.0:
                 grad.mul_(1.0 - momentum)

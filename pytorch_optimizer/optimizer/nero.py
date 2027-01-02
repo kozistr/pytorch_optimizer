@@ -4,6 +4,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 
 
@@ -19,7 +20,7 @@ def neuron_norm(x: torch.Tensor) -> torch.Tensor:
 
     view_shape: list[int] = [x.shape[0]] + [1] * (x.dim() - 1)
 
-    return channel_view(x).norm(dim=1).view(*view_shape)
+    return shard_like(channel_view(x).norm(dim=1).view(*view_shape), x)
 
 
 def neuron_mean(x: torch.Tensor) -> torch.Tensor:
@@ -29,7 +30,7 @@ def neuron_mean(x: torch.Tensor) -> torch.Tensor:
 
     view_shape: list[int] = [x.shape[0]] + [1] * (x.dim() - 1)
 
-    return channel_view(x).mean(dim=1).view(*view_shape)
+    return shard_like(channel_view(x).mean(dim=1).view(*view_shape), x)
 
 
 class Nero(BaseOptimizer):
@@ -97,7 +98,7 @@ class Nero(BaseOptimizer):
 
                 state['exp_avg_sq'] = torch.zeros_like(neuron_norm(p))
 
-                state['scale'] = neuron_norm(p).mean()
+                state['scale'] = reduced(neuron_norm(p).mean())
                 if state['scale'] == 0.0:
                     state['scale'] = 0.01
 
@@ -124,7 +125,7 @@ class Nero(BaseOptimizer):
         for update in updates:
             update.nan_to_num_(nan=0.0)
         torch._foreach_mul_(updates, scales)
-        foreach_add_(params, updates, alpha=-group['lr'])
+        foreach_add_(params, [shard_like(u, p) for u, p in zip(updates, params)], alpha=-group['lr'])
 
         if group['constraints']:
             constrained = [p for p in params if p.dim() > 1]
@@ -174,7 +175,7 @@ class Nero(BaseOptimizer):
                 grad_normed = grad / ((exp_avg_sq / bias_correction).sqrt_().add_(group['eps']))
                 torch.nan_to_num(grad_normed, nan=0.0, out=grad_normed)
 
-                p.add_(grad_normed, alpha=-group['lr'] * state['scale'])
+                p.add_(shard_like(grad_normed, p), alpha=-group['lr'] * state['scale'])
 
                 if group['constraints'] and p.dim() > 1:
                     p.sub_(neuron_mean(p))

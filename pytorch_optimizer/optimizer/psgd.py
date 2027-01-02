@@ -9,6 +9,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like, shared_random
 from pytorch_optimizer.optimizer.utils.psgd import norm_lower_bound
 
 MEMORY_SAVE_MODE_TYPE = Literal['one_diag', 'smart_one_diag', 'all_diag']
@@ -150,6 +151,8 @@ class Kron(BaseOptimizer):
             group['update_progress'] = max(0.0, progress - updates)
             do_update = updates > 0
             balance = np.random.random() < self.balance_prob and do_update
+            if do_update and 0.0 < self.balance_prob < 1.0 and torch.distributed.is_initialized():
+                balance = shared_random(torch.tensor(balance, device=group['params'][0].device)).item()
 
             group['step'] += 1
             bias_correction1: float = self.debias(group['momentum'], group['step'])
@@ -195,6 +198,7 @@ class Kron(BaseOptimizer):
                     dtype=precondition_dtype, non_blocking=True
                 )
 
+                de_biased_momentum = full_tensor(de_biased_momentum)
                 if grad.dim() > 1 and balance:
                     balance_q(state['Q'])
 
@@ -202,10 +206,10 @@ class Kron(BaseOptimizer):
                     update_precondition(
                         state['Q'],
                         state['expressions'],
-                        torch.randn_like(de_biased_momentum, dtype=precondition_dtype),
+                        shared_random(torch.randn_like(de_biased_momentum, dtype=precondition_dtype)),
                         de_biased_momentum
                         if group['momentum_into_precondition_update']
-                        else grad.to(dtype=precondition_dtype, non_blocking=True),
+                        else full_tensor(grad).to(dtype=precondition_dtype, non_blocking=True),
                         group['precondition_lr'],
                         self.eps,
                     )
@@ -216,6 +220,7 @@ class Kron(BaseOptimizer):
 
                 precondition_grad.mul_(torch.clamp(1.1 / (precondition_grad.square().mean().sqrt() + 1e-6), max=1.0))
 
+                precondition_grad = shard_like(precondition_grad, p)
                 if group['weight_decay'] != 0 and p.dim() >= 2 and group['weight_decouple']:
                     precondition_grad.add_(p, alpha=group['weight_decay'])
 

@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import mean_loss, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_addcdiv_,
@@ -229,7 +230,8 @@ class EmoNavi(BaseOptimizer):
                 loss = closure()
 
         use_shadow = any(group['use_shadow'] for group in self.param_groups)
-        emo_drive, ratio, trust = get_emo_drive(self.state, loss, use_shadow)
+        objective = mean_loss(loss, self.param_groups)
+        emo_drive, ratio, trust = get_emo_drive(self.state, objective, use_shadow)
 
         for group in self.param_groups:
             self.init_group(group)
@@ -415,7 +417,8 @@ class EmoLynx(BaseOptimizer):
                 loss = closure()
 
         use_shadow = any(group['use_shadow'] for group in self.param_groups)
-        emo_drive, ratio, trust = get_emo_drive(self.state, loss, use_shadow)
+        objective = mean_loss(loss, self.param_groups)
+        emo_drive, ratio, trust = get_emo_drive(self.state, objective, use_shadow)
 
         for group in self.param_groups:
             self.init_group(group)
@@ -570,10 +573,9 @@ class EmoFact(BaseOptimizer):
 
                 if len(shape) >= 2:
                     r_shape = [shape[0]] + [1] * (len(shape) - 1)
-                    state['exp_avg_r'] = torch.zeros(r_shape, dtype=p.dtype, device=p.device)
+                    state['exp_avg_r'] = p.new_zeros(r_shape)
 
-                    c_shape = [1, *list(shape[1:])]
-                    state['exp_avg_c'] = torch.zeros(c_shape, dtype=p.dtype, device=p.device)
+                    state['exp_avg_c'] = torch.zeros_like(grad.mean(dim=0, keepdim=True))
                 else:
                     state['exp_avg'] = torch.zeros_like(p)
                     state['exp_avg_sq'] = torch.zeros_like(p)
@@ -597,7 +599,7 @@ class EmoFact(BaseOptimizer):
         if factored:
             squares = torch._foreach_pow(grads, 2)
             rows = [value.mean(dim=tuple(range(1, value.ndim)), keepdim=True) for value in squares]
-            columns = [value.mean(dim=0, keepdim=True) for value in squares]
+            columns = [reduced(value.mean(dim=0, keepdim=True)) for value in squares]
             torch._foreach_add_(rows, group['eps'])
             torch._foreach_add_(columns, group['eps'])
             torch._foreach_sqrt_(rows)
@@ -608,7 +610,7 @@ class EmoFact(BaseOptimizer):
             de_noms = torch._foreach_mul(state['exp_avg_r'], state['exp_avg_c'])
             torch._foreach_sqrt_(de_noms)
             torch._foreach_add_(de_noms, group['eps'])
-            updates = torch._foreach_div(grads, de_noms)
+            updates = [shard_like(update, p) for update, p in zip(torch._foreach_div(grads, de_noms), params)]
         else:
             torch._foreach_lerp_(state['exp_avg'], grads, weight=1.0 - beta1)
             torch._foreach_mul_(state['exp_avg_sq'], beta2)
@@ -629,7 +631,8 @@ class EmoFact(BaseOptimizer):
                 loss = closure()
 
         use_shadow = any(group['use_shadow'] for group in self.param_groups)
-        emo_drive, ratio, trust = get_emo_drive(self.state, loss, use_shadow)
+        objective = mean_loss(loss, self.param_groups)
+        emo_drive, ratio, trust = get_emo_drive(self.state, objective, use_shadow)
 
         for group in self.param_groups:
             self.init_group(group)
@@ -704,7 +707,7 @@ class EmoFact(BaseOptimizer):
                     r_sq = (
                         torch.mean(grad_p2, dim=tuple(range(1, grad.dim())), keepdim=True).add_(group['eps']).sqrt_()
                     )
-                    c_sq = torch.mean(grad_p2, dim=0, keepdim=True).add_(group['eps']).sqrt_()
+                    c_sq = reduced(torch.mean(grad_p2, dim=0, keepdim=True)).add_(group['eps']).sqrt_()
 
                     exp_avg_r.lerp_(r_sq, weight=1.0 - beta1)
                     exp_avg_c.lerp_(c_sq, weight=1.0 - beta1)
@@ -724,7 +727,7 @@ class EmoFact(BaseOptimizer):
 
                 update.sign_()
 
-                p.add_(update, alpha=-group['lr'] * emo_drive)
+                p.add_(shard_like(update, p), alpha=-group['lr'] * emo_drive)
 
         self.prev_loss = loss
 

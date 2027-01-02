@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_addcdiv_, group_tensors_by_device_and_dtype
 
 
@@ -126,7 +127,7 @@ class AdamWSN(BaseOptimizer):
                             ),
                         )
 
-                    reshaped_grad = grad.view(size // state['subset_size'], state['subset_size'])
+                    reshaped_grad = full_tensor(grad).view(size // state['subset_size'], state['subset_size'])
                     second_moment_update = torch.sum(reshaped_grad ** 2, dim=1, keepdim=True)  # fmt: skip
                     state['exp_avg_sq'] = torch.zeros_like(second_moment_update)
                 else:
@@ -150,7 +151,10 @@ class AdamWSN(BaseOptimizer):
             self.apply_weight_decay_foreach(params, grads, group['lr'], group['weight_decay'], False, False)
 
         squares = (
-            [grad.view(-1, subset).square().sum(dim=1, keepdim=True) for grad, subset in zip(grads, subsets)]
+            [
+                full_tensor(grad).view(-1, subset).square().sum(dim=1, keepdim=True)
+                for grad, subset in zip(grads, subsets)
+            ]
             if group.get('sn') else torch._foreach_pow(grads, 2)
         )
         torch._foreach_lerp_(exp_avgs, grads, weight=1.0 - beta1)
@@ -159,7 +163,7 @@ class AdamWSN(BaseOptimizer):
         torch._foreach_add_(de_noms, group['eps'])
         if group.get('sn'):
             updates = [
-                (moment.view(-1, subset) / de_nom).reshape_as(p)
+                shard_like((full_tensor(moment).view(-1, subset) / de_nom).reshape_as(p), p)
                 for p, moment, subset, de_nom in zip(params, exp_avgs, subsets, de_noms)
             ]
             foreach_add_(params, updates, alpha=-step_size)
@@ -215,7 +219,7 @@ class AdamWSN(BaseOptimizer):
                     self.apply_weight_decay(p, grad, group['lr'], group['weight_decay'], False, False)
 
                 if group.get('sn'):
-                    reshaped_grad = grad.view(size // state['subset_size'], state['subset_size'])
+                    reshaped_grad = full_tensor(grad).view(size // state['subset_size'], state['subset_size'])
                     second_moment_update = torch.sum(reshaped_grad ** 2, dim=1, keepdim=True)  # fmt: skip
                 else:
                     second_moment_update = grad.pow(2)
@@ -226,9 +230,9 @@ class AdamWSN(BaseOptimizer):
                 de_nom = exp_avg_sq.sqrt().add_(group['eps'])
 
                 if group.get('sn'):
-                    numerator = exp_avg.view(size // state['subset_size'], state['subset_size'])
+                    numerator = full_tensor(exp_avg).view(size // state['subset_size'], state['subset_size'])
                     norm_grad = (numerator / de_nom).reshape(p.shape)
-                    p.add_(norm_grad, alpha=-step_size)
+                    p.add_(shard_like(norm_grad, p), alpha=-step_size)
                 else:
                     p.addcdiv_(exp_avg, de_nom, value=-step_size)
 

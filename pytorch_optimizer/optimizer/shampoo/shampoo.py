@@ -9,6 +9,7 @@ from pytorch_optimizer.optimizer.shampoo.utils import (
     PreConditionerType,
     build_graft,
 )
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.matrix import compute_power_svd
 
 
@@ -90,7 +91,7 @@ class Shampoo(BaseOptimizer):
                     state[f'pre_cond_{dim_id}'] = (
                         torch.eye(dim, device=grad.device).to(grad.dtype).mul_(group['matrix_eps'])
                     )
-                    state[f'inv_pre_cond_{dim_id}'] = grad.new(dim, dim).zero_()
+                    state[f'inv_pre_cond_{dim_id}'] = torch.zeros_like(state[f'pre_cond_{dim_id}'])
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:
@@ -129,6 +130,7 @@ class Shampoo(BaseOptimizer):
 
                 order: int = grad.ndimension()
                 original_size: int = grad.size()
+                grad = full_tensor(grad)
                 statistics_grad = grad
                 for dim_id, dim in enumerate(grad.size()):
                     pre_cond, inv_pre_cond = state[f'pre_cond_{dim_id}'], state[f'inv_pre_cond_{dim_id}']
@@ -152,6 +154,7 @@ class Shampoo(BaseOptimizer):
                         grad = inv_pre_cond @ grad
                         grad = grad.view(transposed_size)
 
+                grad = shard_like(grad, p)
                 state['momentum_buffer'] = grad
 
                 p.add_(grad, alpha=-group['lr'])
@@ -327,23 +330,24 @@ class ScalableShampoo(BaseOptimizer):
                 pre_conditioner, graft = state['pre_conditioner'], state['graft']
 
                 graft.add_statistics(grad, beta2)
+                full_grad = full_tensor(grad)
                 if group['step'] % self.statistics_compute_steps == 0:
-                    pre_conditioner.add_statistics(grad)
+                    pre_conditioner.add_statistics(full_grad)
 
                 if group['step'] % self.preconditioning_compute_steps == 0:
                     pre_conditioner.compute_pre_conditioners()
 
                 graft_grad: torch.Tensor = graft.precondition_gradient(grad).mul(pre_conditioner_multiplier)
-                shampoo_grad: torch.Tensor = pre_conditioner.preconditioned_grad(grad)
+                shampoo_grad: torch.Tensor = pre_conditioner.preconditioned_grad(full_grad)
                 shampoo_grad = (
-                    shampoo_grad.mul(pre_conditioner_multiplier)
+                    shard_like(shampoo_grad.mul(pre_conditioner_multiplier), p)
                     if len(pre_conditioner.pre_conditioners) > 0
                     else graft_grad.clone()
                 )
 
                 if self.graft_type != LayerWiseGrafting.NONE:
-                    graft_norm = torch.linalg.norm(graft_grad)
-                    shampoo_norm = torch.linalg.norm(shampoo_grad)
+                    graft_norm = full_tensor(torch.linalg.norm(graft_grad))
+                    shampoo_norm = full_tensor(torch.linalg.norm(shampoo_grad))
 
                     shampoo_grad.mul_(graft_norm / (shampoo_norm + 1e-16))
 

@@ -6,6 +6,7 @@ from torch.nn.functional import normalize
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Loss, ParamGroup, ParamsT
+from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 
@@ -440,15 +441,15 @@ class SpectralSphere(BaseOptimizer):
                 update = grad.lerp_(buf, weight=group['momentum']) if group['nesterov'] else buf
 
                 update = compute_spectral_ball_update(
-                    p,
-                    momentum=update,
+                    full_tensor(p),
+                    momentum=full_tensor(update),
                     power_iteration_steps=self.power_iteration_steps,
                     msign_steps=self.msign_steps,
                     solver_tolerance_f=self.solver_tolerance_f,
                     solver_max_iterations=self.solver_max_iterations,
                 )
 
-                p.add_(update, alpha=-group['lr'])
+                p.add_(shard_like(update, p), alpha=-group['lr'])
 
         return loss
 
@@ -478,8 +479,8 @@ class SpectralSphere(BaseOptimizer):
                 shapes[p.shape].append(index)
 
             for indices in shapes.values():
-                weights = torch.stack([params[index] for index in indices])
-                momentum = torch.stack([grads[index] for index in indices]).float()
+                weights = torch.stack([full_tensor(params[index]) for index in indices])
+                momentum = torch.stack([full_tensor(grads[index]) for index in indices]).float()
                 momentum.div_(torch.linalg.vector_norm(momentum, dim=(-2, -1), keepdim=True).clamp_min_(1e-8))
 
                 u, v = power_iteration(weights, self.power_iteration_steps)
@@ -491,4 +492,6 @@ class SpectralSphere(BaseOptimizer):
 
                 scaled_theta = (multipliers[:, None, None] * theta).to(theta.dtype)
                 updates = msign(momentum + scaled_theta, self.msign_steps)
-                torch._foreach_add_([params[index] for index in indices], updates.unbind(), alpha=-group['lr'])
+                batch_params = [params[index] for index in indices]
+                updates = [shard_like(update, p) for update, p in zip(updates, batch_params)]
+                torch._foreach_add_(batch_params, updates, alpha=-group['lr'])
