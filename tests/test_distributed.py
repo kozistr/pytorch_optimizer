@@ -10,7 +10,7 @@ from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.gradient import clip_grad_norm
 from tests.fixtures import TrainingModel, make_parameter
 from tests.utils import build_optimizer, build_optimizer_parameters, make_closure
-from tests.utils.distributed import run_distributed
+from tests.utils.distributed import distributed_runner
 
 fsdp = pytest.importorskip('torch.distributed.fsdp')
 dtensor = pytest.importorskip('torch.distributed.tensor')
@@ -19,6 +19,15 @@ pytestmark = [
     pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason='Gloo is unavailable'),
     pytest.mark.skipif(not hasattr(fsdp, 'fully_shard'), reason='FSDP2 is unavailable'),
 ]
+
+
+@pytest.fixture(scope='module')
+def distributed(tmp_path_factory):
+    with distributed_runner() as run:
+        def check(worker, *args):
+            run(worker, tmp_path_factory.mktemp('gloo') / 'store', *args)
+
+        yield check
 
 
 def _mesh():
@@ -108,8 +117,8 @@ def _check_updates(rank, backend, name, output_features):
         ('fsdp2', 'adashift', 1),
     ],
 )
-def test_distributed_updates(tmp_path, backend, name, output_features):
-    run_distributed(_check_updates, tmp_path / 'store', backend, name, output_features)
+def test_distributed_updates(distributed, backend, name, output_features):
+    distributed(_check_updates, backend, name, output_features)
 
 
 def _check_fisher_mask(rank, backend):
@@ -131,8 +140,8 @@ def _check_fisher_mask(rank, backend):
 
 
 @pytest.mark.parametrize('backend', ['ddp', 'fsdp2'])
-def test_ssam_fisher_mask(tmp_path, backend):
-    run_distributed(_check_fisher_mask, tmp_path / 'store', backend)
+def test_ssam_fisher_mask(distributed, backend):
+    distributed(_check_fisher_mask, backend)
 
 
 def _check_fp16_cosine(_rank):
@@ -191,8 +200,8 @@ def _check_gradient_clipping(_rank):
         pytest.param(_check_gradient_clipping, id='mixed_gradient_clipping'),
     ],
 )
-def test_sharded_parameters(tmp_path, check):
-    run_distributed(check, tmp_path / 'store')
+def test_sharded_parameters(distributed, check):
+    distributed(check)
 
 
 def _check_hessian(rank, name):
@@ -217,5 +226,5 @@ def _check_hessian(rank, name):
 
 
 @pytest.mark.parametrize('name', ['adahessian', 'sophiah'])
-def test_distributed_hessian(tmp_path, name):
-    run_distributed(_check_hessian, tmp_path / 'store', name)
+def test_distributed_hessian(distributed, name):
+    distributed(_check_hessian, name)

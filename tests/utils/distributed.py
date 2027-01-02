@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
@@ -20,19 +21,19 @@ def _run_worker(rank: int, rendezvous: str, worker: Callable, args: tuple) -> No
         torch.set_num_threads(num_threads)
 
 
+@contextmanager
+def distributed_runner():
+    """Reuse the spawned interpreter while each case creates its own process group."""
+    with mp.get_context('spawn').Pool(1) as pool:
+        def run(worker: Callable, rendezvous: Path, *args) -> None:
+            uri = rendezvous.resolve().as_uri()
+            result = pool.apply_async(_run_worker, (1, uri, worker, args))
+            _run_worker(0, uri, worker, args)
+            result.get(timeout=45)
+
+        yield run
+
+
 def run_distributed(worker: Callable, rendezvous: Path, *args) -> None:
-    uri = rendezvous.resolve().as_uri()
-    process = mp.get_context('spawn').Process(target=_run_worker, args=(1, uri, worker, args))
-    process.start()
-    try:
-        _run_worker(0, uri, worker, args)
-    except BaseException:
-        process.terminate()
-        raise
-    finally:
-        process.join(timeout=45)
-        if process.is_alive():
-            process.terminate()
-            process.join()
-            raise RuntimeError('Distributed test worker did not exit.')
-    assert process.exitcode == 0, f'Distributed test worker exited with code {process.exitcode}.'
+    with distributed_runner() as run:
+        run(worker, rendezvous, *args)
