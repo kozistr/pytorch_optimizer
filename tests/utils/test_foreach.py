@@ -9,6 +9,37 @@ from pytorch_optimizer.optimizer.utils.foreach import (
     has_foreach_support,
 )
 from tests.fixtures import make_parameter
+from tests.utils import build_optimizer
+from tests.utils.distributed import run_distributed
+
+
+def _check_sharded_updates(_rank):
+    dtensor = torch.distributed.tensor
+    mesh = torch.distributed.device_mesh.init_device_mesh('cpu', (2,))
+    cases = (
+        ('adan', {}, torch.float32),
+        ('adopt', {}, torch.float32),
+        ('pid', {'momentum': 0.9}, torch.float32),
+        ('madgrad', {'momentum': 0.0}, torch.float32),
+        ('stableadamw', {}, torch.bfloat16),
+    )
+    for name, options, dtype in cases:
+        reference = make_parameter((3, 2), dtype=dtype, grad=None)
+        param = dtensor.distribute_tensor(reference.detach().clone(), mesh, [dtensor.Shard(0)]).requires_grad_()
+        optimizer = build_optimizer(name, [param], foreach=True, **options)
+        expected = build_optimizer(name, [reference], foreach=False, **options)
+
+        for scale in (1.0, -4.0):
+            reference.grad = torch.arange(1.0, 7.0, dtype=dtype).reshape_as(reference) * scale
+            param.grad = dtensor.distribute_tensor(reference.grad, mesh, param.placements)
+            optimizer.step()
+            expected.step()
+            torch.testing.assert_close(param.full_tensor(), reference, msg=name)
+
+    with torch.no_grad():
+        foreach_lerp_([param], [torch.ones_like(param)], weight=torch.tensor(0.3))
+        expected = torch.lerp(reference.float(), torch.ones_like(reference, dtype=torch.float32), 0.3)
+        torch.testing.assert_close(param.full_tensor(), expected.to(dtype), rtol=0.0, atol=0.0)
 
 
 class TestHasForeachSupport:
@@ -71,6 +102,11 @@ class TestGroupTensorsByDeviceAndDtype:
 
 
 class TestForeachOperations:
+    @pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason='Gloo is unavailable')
+    def test_sharded_updates(self, tmp_path):
+        pytest.importorskip('torch.distributed.tensor')
+        run_distributed(_check_sharded_updates, tmp_path / 'store')
+
     def test_tensor_weight_lerp(self):
         param = make_parameter((2,), dtype=torch.bfloat16, requires_grad=False)
         param.copy_(torch.tensor([1.0, 3.0]))

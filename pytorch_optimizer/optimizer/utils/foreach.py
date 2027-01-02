@@ -5,6 +5,7 @@ import torch
 from torch.utils._foreach_utils import _group_tensors_by_device_and_dtype
 
 from pytorch_optimizer.base.compatibility import TORCH_VERSION_AT_LEAST_2_8
+from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
 def has_foreach_support(tensors: list[torch.Tensor]) -> bool:
@@ -96,7 +97,7 @@ def mask_foreach_step(step: Callable) -> Callable:
         result = step(group, params, *args)
 
         if active is not None:
-            torch._foreach_copy_(
+            foreach_copy_(
                 tensors,
                 [torch.where(active, tensor, old) for tensor, old in zip(tensors, originals)],
             )
@@ -147,6 +148,16 @@ def compile_foreach_step(step: Callable, compile_kwargs: dict | None = None) -> 
         return compiled_step(group, params, *args)
 
     return update
+
+
+def foreach_copy_(tensors: list[torch.Tensor], sources: list[torch.Tensor]) -> None:
+    """Copy aligned tensors individually when DTensor lacks a foreach copy strategy."""
+    if has_dtensor and any(isinstance(tensor, DTensor) for tensor in tensors):
+        for tensor, source in zip(tensors, sources):
+            tensor.copy_(source)
+        return
+
+    torch._foreach_copy_(tensors, sources)
 
 
 def foreach_addcdiv_(
@@ -213,7 +224,7 @@ def foreach_lerp_(
     dtype = torch.promote_types(tensors[0].dtype, weight.dtype)
     updates = [tensor.to(dtype=dtype) for tensor in tensors]
     torch._foreach_lerp_(updates, [end.to(dtype=dtype) for end in ends], [weight.to(dtype=dtype)] * len(tensors))
-    torch._foreach_copy_(tensors, updates)
+    foreach_copy_(tensors, updates)
 
 
 def foreach_scalar_div_(tensors: Sequence[torch.Tensor], scalar: float | torch.Tensor) -> None:

@@ -8,6 +8,7 @@ from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_addcmul_,
+    foreach_copy_,
     foreach_lerp_,
     group_tensors_by_device_and_dtype,
 )
@@ -240,7 +241,7 @@ class StableAdamW(BaseOptimizer):
                     )
                     if group['kahan_sum'] and batch['params'][0].dtype in (torch.float16, torch.bfloat16):
                         torch._foreach_addcdiv_(batch['kahan_comp'], batch['exp_avg'], de_noms)
-                        torch._foreach_copy_(batch['grads'], batch['params'])
+                        foreach_copy_(batch['grads'], batch['params'])
                         torch._foreach_add_(batch['params'], batch['kahan_comp'])
                         torch._foreach_sub_(batch['grads'], batch['params'])
                         torch._foreach_add_(batch['kahan_comp'], batch['grads'])

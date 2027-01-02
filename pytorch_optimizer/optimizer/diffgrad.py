@@ -5,7 +5,12 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_addcdiv_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import (
+    foreach_add_,
+    foreach_addcdiv_,
+    foreach_copy_,
+    group_tensors_by_device_and_dtype,
+)
 
 
 class DiffGrad(BaseOptimizer):
@@ -157,7 +162,7 @@ class DiffGrad(BaseOptimizer):
             if apply_update:
                 foreach_add_(params, exp_avgs, alpha=-step_size)
 
-        torch._foreach_copy_(previous_grads, grads)
+        foreach_copy_(previous_grads, grads)
 
     def _step_per_param(self, group: ParamGroup, step_size: float, n_sma: float) -> None:
         beta1, beta2 = group['betas']

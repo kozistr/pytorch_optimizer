@@ -3,7 +3,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import foreach_copy_, group_tensors_by_device_and_dtype
 
 
 class FTRL(BaseOptimizer):
@@ -115,9 +115,9 @@ class FTRL(BaseOptimizer):
         for update, z in zip(updates, new_zs):
             update.masked_fill_(z.abs() <= group['lambda_1'], 0.0)
 
-        torch._foreach_copy_(params, updates)
-        torch._foreach_copy_(zs, new_zs)
-        torch._foreach_copy_(ns, new_ns)
+        foreach_copy_(params, updates)
+        foreach_copy_(zs, new_zs)
+        foreach_copy_(ns, new_ns)
 
     @torch.no_grad()
     def step(self, closure: Closure = None) -> Loss:

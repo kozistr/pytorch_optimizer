@@ -3,7 +3,11 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_scalar_div_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import (
+    foreach_copy_,
+    foreach_scalar_div_,
+    group_tensors_by_device_and_dtype,
+)
 
 
 class AdaSmooth(BaseOptimizer):
@@ -115,7 +119,7 @@ class AdaSmooth(BaseOptimizer):
         foreach_scalar_div_(updates, group['lr'])
         torch._foreach_mul_(updates, grads)
 
-        torch._foreach_copy_(prev_params, params)
+        foreach_copy_(prev_params, params)
         torch._foreach_neg_(updates)
         torch._foreach_add_(params, updates)
 

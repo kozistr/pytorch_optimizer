@@ -3,7 +3,7 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
+from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_copy_, group_tensors_by_device_and_dtype
 
 
 class PID(BaseOptimizer):
@@ -113,7 +113,7 @@ class PID(BaseOptimizer):
                 torch._foreach_neg_(g_bufs)
                 torch._foreach_add_(d_bufs, g_bufs, alpha=1.0 - group['momentum'])
 
-            torch._foreach_copy_(g_bufs, grads)
+            foreach_copy_(g_bufs, grads)
             torch._foreach_add_(grads, i_bufs, alpha=group['integral'])
             torch._foreach_add_(grads, d_bufs, alpha=group['derivative'])
 

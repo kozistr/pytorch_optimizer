@@ -13,6 +13,7 @@ from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, Par
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
     foreach_addcmul_,
+    foreach_copy_,
     group_tensors_by_device_and_dtype,
 )
 
@@ -140,7 +141,7 @@ class MADGRAD(BaseOptimizer):
 
         updates = torch._foreach_addcdiv(x0s, sums, rms, value=-1.0)
         if momentum == 0.0:
-            torch._foreach_copy_(params, updates)
+            foreach_copy_(params, updates)
         else:
             torch._foreach_lerp_(params, updates, weight=1.0 - momentum)
 
