@@ -13,7 +13,7 @@ from pytorch_optimizer.optimizer.utils.foreach import (
     group_tensors_by_device_and_dtype,
     mask_foreach_step,
 )
-from pytorch_optimizer.optimizer.utils.gradient import inner_product
+from pytorch_optimizer.optimizer.utils.matrix import inner_product
 
 
 class Prodigy(BaseOptimizer):

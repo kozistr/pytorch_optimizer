@@ -7,7 +7,7 @@ from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.distributed import full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
-from pytorch_optimizer.optimizer.utils.gradient import inner_product
+from pytorch_optimizer.optimizer.utils.matrix import inner_product
 
 
 class SWATS(BaseOptimizer):

@@ -87,6 +87,13 @@ def get_newton_schulz_weights(weights: NewtonSchulzWeights) -> list[NewtonSchulz
     return normalized
 
 
+def inner_product(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Compute a dot product without flattening uneven shards."""
+    if has_dtensor and isinstance(x, DTensor):
+        return (x * y).sum().full_tensor()
+    return torch.dot(x.flatten(), y.flatten())
+
+
 @torch.no_grad()
 def power_iteration(mat_g: torch.Tensor, num_iters: int = 100) -> torch.Tensor:
     """Estimate the largest eigenvalue of a positive semidefinite matrix.

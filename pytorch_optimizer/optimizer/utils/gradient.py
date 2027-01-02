@@ -11,13 +11,6 @@ from pytorch_optimizer.optimizer.utils.foreach import has_foreach_support
 from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
 
-def inner_product(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """Compute a dot product without flattening uneven shards."""
-    if has_dtensor and isinstance(x, DTensor):
-        return (x * y).sum().full_tensor()
-    return torch.dot(x.flatten(), y.flatten())
-
-
 def normalize_gradient(x: torch.Tensor, use_channels: bool = False, epsilon: float = 1e-8) -> None:
     """Divide gradients by their standard deviation in place.
 

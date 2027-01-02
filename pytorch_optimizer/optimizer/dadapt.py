@@ -19,7 +19,8 @@ from pytorch_optimizer.optimizer.utils.foreach import (
     group_tensors_by_device_and_dtype,
     mask_foreach_step,
 )
-from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm, inner_product
+from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
+from pytorch_optimizer.optimizer.utils.matrix import inner_product
 from pytorch_optimizer.optimizer.utils.precision import to_real
 
 
