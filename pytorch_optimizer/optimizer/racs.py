@@ -5,7 +5,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced, shard_like, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, group_tensors_by_device_and_dtype
 
 
@@ -317,7 +317,7 @@ class Alice(BaseOptimizer):
             remaining_indices = torch.argsort(vals, descending=True)[leading_basis:]
             u_c = torch.cat([u_c, vecs[:, remaining_indices]], dim=1)
 
-        indices = shared_random(torch.randperm(u_c.size(1), device=q.device)[:rank - leading_basis])
+        indices = broadcast_from_rank_zero(torch.randperm(u_c.size(1), device=q.device)[:rank - leading_basis])
         u_t2 = u_c[:, indices]
 
         return torch.cat([u_t1, u_t2], dim=1).to(q.dtype)

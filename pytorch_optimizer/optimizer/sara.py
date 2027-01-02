@@ -6,7 +6,12 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT, State
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, local_tensor, shard_like, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import (
+    broadcast_from_rank_zero,
+    full_tensor,
+    local_tensor,
+    shard_like,
+)
 from pytorch_optimizer.optimizer.utils.foreach import foreach_addcdiv_, group_tensors_by_device_and_dtype
 
 
@@ -215,7 +220,7 @@ class SaRA(BaseOptimizer):
             if rank_params:
                 index = random.randrange(len(rank_params))  # noqa: S311
                 if torch.distributed.is_initialized():
-                    index = shared_random(torch.tensor(index, device=rank_params[0].device)).item()
+                    index = broadcast_from_rank_zero(torch.tensor(index, device=rank_params[0].device)).item()
                 rank_param = rank_params[index]
 
             if self.can_use_foreach(group, group.get('foreach')):

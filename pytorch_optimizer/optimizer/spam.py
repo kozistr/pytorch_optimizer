@@ -10,11 +10,11 @@ from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGr
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, Loss, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.utils.distributed import (
+    broadcast_from_rank_zero,
     full_tensor,
     local_tensor,
     nonempty_shards,
     shard_like,
-    shared_random,
 )
 from pytorch_optimizer.optimizer.utils.foreach import (
     foreach_add_,
@@ -166,7 +166,7 @@ class SPAM(BaseOptimizer):
         tensor = torch.zeros(total_elements, dtype=torch.bool, device=device)
 
         if non_zero_count > 0:
-            tensor[shared_random(torch.randperm(total_elements, device=device)[:non_zero_count])] = True
+            tensor[broadcast_from_rank_zero(torch.randperm(total_elements, device=device)[:non_zero_count])] = True
 
         return tensor.view(m, n)
 
@@ -181,7 +181,7 @@ class SPAM(BaseOptimizer):
             torch.Tensor: New boolean mask with the configured expected density.
 
         """
-        new_mask = shared_random(torch.rand(p.shape, device=p.device, dtype=p.dtype)) < self.density
+        new_mask = broadcast_from_rank_zero(torch.rand(p.shape, device=p.device, dtype=p.dtype)) < self.density
         new_mask = local_tensor(shard_like(new_mask, p))
 
         state = self.state[p]

@@ -9,7 +9,7 @@ from torch.optim import SGD, Optimizer
 from pytorch_optimizer.base.exception import NoClosureError, NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, OptimizerType, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_copy_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
@@ -158,7 +158,7 @@ class SSAM(BaseOptimizer):
             mask[self._fisher_scores(params, self.fisher_closure).topk(keep, sorted=False).indices] = True
         elif initialize:
             mask = torch.zeros(numel, dtype=torch.bool, device=device)
-            mask[shared_random(torch.randperm(numel, device=device)[:keep])] = True
+            mask[broadcast_from_rank_zero(torch.randperm(numel, device=device)[:keep])] = True
         else:
             drop_rate = group['drop_rate']
             if group['total_steps'] is not None:
@@ -177,7 +177,7 @@ class SSAM(BaseOptimizer):
             ]).abs_()
             active, inactive = mask.nonzero().flatten(), (~mask).nonzero().flatten()
             drop = active[scores[active].topk(num_drop, largest=False, sorted=False).indices]
-            grow = inactive[shared_random(torch.randperm(inactive.numel(), device=device)[:num_drop])]
+            grow = inactive[broadcast_from_rank_zero(torch.randperm(inactive.numel(), device=device)[:num_drop])]
             mask[drop] = False
             mask[grow] = True
 

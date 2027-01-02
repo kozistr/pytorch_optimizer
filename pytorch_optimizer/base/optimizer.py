@@ -18,7 +18,7 @@ from pytorch_optimizer.base.type import (
     ParamsT,
     State,
 )
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, reduced, shard_like, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor, reduced, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import compile_foreach_step, foreach_rsqrt, foreach_rsqrt_
 from pytorch_optimizer.optimizer.utils.matrix import DTensor, has_dtensor
 
@@ -192,7 +192,7 @@ class BaseOptimizer(ABC, Optimizer):
             else:
                 zs = [torch.randn_like(p) for p in params]
 
-            zs = [shared_random(z) for z in zs]
+            zs = [broadcast_from_rank_zero(z) for z in zs]
             h_zs = torch.autograd.grad(grads, params, grad_outputs=zs, retain_graph=i < num_samples - 1)
             for h_z, z, p in zip(h_zs, zs, params):
                 state[p]['hessian'].addcmul_(h_z, z, value=alpha / num_samples)

@@ -13,7 +13,7 @@ from pytorch_optimizer.base.exception import NoClosureError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Betas, Closure, Defaults, OptimizerType, ParamGroup, ParamsT
 from pytorch_optimizer.optimizer.gradient_centralization import centralize_gradient
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_copy_, group_tensors_by_device_and_dtype
 from pytorch_optimizer.optimizer.utils.gradient import get_global_gradient_norm
 from pytorch_optimizer.optimizer.utils.model import disable_running_stats, enable_running_stats
@@ -796,7 +796,7 @@ class BSAM(BaseOptimizer):
 
     def _noise(self, value: torch.Tensor) -> torch.Tensor:
         std = 1 / (self.num_data * full_tensor(value))
-        return shard_like(shared_random(torch.normal(0.0, std)), value)
+        return shard_like(broadcast_from_rank_zero(torch.normal(0.0, std)), value)
 
     @torch.no_grad()
     def first_step(self):

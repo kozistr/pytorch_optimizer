@@ -56,8 +56,8 @@ def shard_like(tensor: torch.Tensor, param: torch.Tensor) -> torch.Tensor:
     return tensor.redistribute(placements=param.placements)
 
 
-def shared_random(tensor: torch.Tensor) -> torch.Tensor:
-    """Use the same optimizer randomness across data-parallel ranks."""
+def broadcast_from_rank_zero(tensor: torch.Tensor) -> torch.Tensor:
+    """Broadcast the tensor in place from rank zero when distributed training is initialized."""
     if not dist.is_initialized():
         return tensor
 

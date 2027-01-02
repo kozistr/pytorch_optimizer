@@ -17,7 +17,7 @@ from pytorch_optimizer.base.type import (
     State,
 )
 from pytorch_optimizer.optimizer.adamp import layer_cosine
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor
 from pytorch_optimizer.optimizer.utils.foreach import group_tensors_by_device_and_dtype
 
 _MOMENT_KEYS = ('exp_avg', 'momentum_buffer')
@@ -242,7 +242,8 @@ class Magma(BaseOptimizer):
                 if parameter.device not in mask_probabilities:
                     mask_probabilities[parameter.device] = torch.tensor(self.mask_prob, device=parameter.device)
 
-                blend = alignment_state * shared_random(torch.bernoulli(mask_probabilities[parameter.device]))
+                mask = torch.bernoulli(mask_probabilities[parameter.device])
+                blend = alignment_state * broadcast_from_rank_zero(mask)
                 parameter.lerp_(snapshot, 1.0 - blend.to(dtype=parameter.dtype))
                 continue
 
@@ -267,7 +268,7 @@ class Magma(BaseOptimizer):
             torch._foreach_lerp_(batch['alignment'], targets.unbind(), weight=1.0 - self.alignment_ema)
 
             probabilities = torch.full_like(targets, self.mask_prob)
-            blends = torch.stack(batch['alignment']) * shared_random(torch.bernoulli(probabilities))
+            blends = torch.stack(batch['alignment']) * broadcast_from_rank_zero(torch.bernoulli(probabilities))
             weights = 1.0 - blends.to(batch['params'][0].dtype)
             torch._foreach_lerp_(batch['params'], batch['snapshot'], weights.unbind())
 

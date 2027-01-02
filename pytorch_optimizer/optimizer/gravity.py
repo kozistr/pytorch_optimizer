@@ -3,7 +3,12 @@ import torch
 from pytorch_optimizer.base.exception import NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Defaults, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.distributed import nonempty_shards, reduced, shard_like, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import (
+    broadcast_from_rank_zero,
+    nonempty_shards,
+    reduced,
+    shard_like,
+)
 from pytorch_optimizer.optimizer.utils.foreach import foreach_add_, foreach_lerp_, group_tensors_by_device_and_dtype
 
 
@@ -63,7 +68,7 @@ class Gravity(BaseOptimizer):
             if len(state) == 0:
                 velocity = torch.empty(p.shape, device=p.device, dtype=p.dtype)
                 velocity.normal_(std=group['alpha'] / group['lr'])
-                state['v'] = shard_like(shared_random(velocity), p)
+                state['v'] = shard_like(broadcast_from_rank_zero(velocity), p)
 
     def _step_foreach(
         self,

@@ -9,7 +9,7 @@ import torch
 from pytorch_optimizer.base.exception import NoComplexParameterError, NoSparseGradientError
 from pytorch_optimizer.base.optimizer import BaseOptimizer
 from pytorch_optimizer.base.type import Closure, Loss, ParamGroup, ParamsT
-from pytorch_optimizer.optimizer.utils.distributed import full_tensor, shard_like, shared_random
+from pytorch_optimizer.optimizer.utils.distributed import broadcast_from_rank_zero, full_tensor, shard_like
 from pytorch_optimizer.optimizer.utils.psgd import norm_lower_bound
 
 MEMORY_SAVE_MODE_TYPE = Literal['one_diag', 'smart_one_diag', 'all_diag']
@@ -152,7 +152,7 @@ class Kron(BaseOptimizer):
             do_update = updates > 0
             balance = np.random.random() < self.balance_prob and do_update
             if group['params'] and do_update and 0.0 < self.balance_prob < 1.0 and torch.distributed.is_initialized():
-                balance = shared_random(torch.tensor(balance, device=group['params'][0].device)).item()
+                balance = broadcast_from_rank_zero(torch.tensor(balance, device=group['params'][0].device)).item()
 
             group['step'] += 1
             bias_correction1: float = self.debias(group['momentum'], group['step'])
@@ -206,7 +206,7 @@ class Kron(BaseOptimizer):
                     update_precondition(
                         state['Q'],
                         state['expressions'],
-                        shared_random(torch.randn_like(de_biased_momentum, dtype=precondition_dtype)),
+                        broadcast_from_rank_zero(torch.randn_like(de_biased_momentum, dtype=precondition_dtype)),
                         de_biased_momentum
                         if group['momentum_into_precondition_update']
                         else full_tensor(grad).to(dtype=precondition_dtype, non_blocking=True),
